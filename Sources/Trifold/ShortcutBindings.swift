@@ -1,0 +1,139 @@
+import AppKit
+import Carbon
+
+enum BindingAction: String, CaseIterable {
+    case toggleGroup, paneNext, panePrevious, taskNext, taskPrevious, resizeLeft, resizeRight, swapLeft, swapRight
+    case paneCancel, taskClose, taskQuit, taskHide, taskFirst, taskLast, taskExpose, taskBack, taskForward, taskAccept, taskCancel, taskRestore
+
+    var info: (label: String, initial: String) {
+        switch self {
+        case .toggleGroup: return ("创建或解散组", "ctrl+opt+j")
+        case .paneNext: return ("组内下一栏", "opt+tab")
+        case .panePrevious: return ("组内上一栏", "opt+shift+tab")
+        case .taskNext: return ("下一个组或应用", "cmd+tab")
+        case .taskPrevious: return ("上一个组或应用", "cmd+shift+tab")
+        case .resizeLeft: return ("分界向左", "ctrl+opt+left")
+        case .resizeRight: return ("分界向右", "ctrl+opt+right")
+        case .swapLeft: return ("与左栏交换", "ctrl+opt+shift+left")
+        case .swapRight: return ("与右栏交换", "ctrl+opt+shift+right")
+        case .paneCancel: return ("关闭组内切换器", "escape")
+        case .taskClose: return ("关闭选中窗口", "w")
+        case .taskQuit: return ("退出选中应用", "q")
+        case .taskHide: return ("隐藏选中应用", "h")
+        case .taskFirst: return ("选中第一项", "home")
+        case .taskLast: return ("选中最后一项", "end")
+        case .taskExpose: return ("显示应用的窗口", "up, down")
+        case .taskBack: return ("选中前一项", "left, grave")
+        case .taskForward: return ("选中后一项", "right")
+        case .taskAccept: return ("确认选择", "return, space")
+        case .taskCancel: return ("取消选择", "escape, period")
+        case .taskRestore: return ("松手时恢复最小化窗口", "opt")
+        }
+    }
+    var scope: Int {
+        switch self {
+        case .toggleGroup, .paneNext, .panePrevious, .taskNext, .taskPrevious, .resizeLeft, .resizeRight, .swapLeft, .swapRight: return 0
+        case .paneCancel: return 1
+        default: return 2
+        }
+    }
+}
+
+struct BindingError: LocalizedError {
+    let message: String
+    init(_ message: String) { self.message = message }
+    var errorDescription: String? { message }
+}
+
+struct KeyChord: Equatable {
+    let key: Int
+    let flags: CGEventFlags
+    static let flagsMask: CGEventFlags = [.maskCommand,.maskControl,.maskAlternate,.maskShift]
+    static let modifiers: [(String, CGEventFlags, Int)] = [
+        ("ctrl", .maskControl, controlKey), ("opt", .maskAlternate, optionKey),
+        ("shift", .maskShift, shiftKey), ("cmd", .maskCommand, cmdKey)
+    ]
+    static let keys: [String: Int] = {
+        let names = Array("abcdefghijklmnopqrstuvwxyz0123456789").map(String.init)
+        let codes = [0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,29,18,19,20,21,23,22,26,28,25]
+        var map = Dictionary(uniqueKeysWithValues: zip(names,codes))
+        for (i, key) in [122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90].enumerated() { map["f" + String(i + 1)] = key }
+        map.merge(["left":123,"right":124,"up":126,"down":125,"tab":48,"return":36,"space":49,"escape":53,"home":115,"end":119,
+                   "pageup":116,"pagedown":121,"delete":51,"forwarddelete":117,"period":47,"grave":50,"comma":43,
+                   "minus":27,"equal":24,"slash":44,"backslash":42,"semicolon":41,"quote":39,"leftbracket":33,"rightbracket":30]) { a,_ in a }
+        return map
+    }()
+    var carbon: UInt32 { UInt32(Self.modifiers.reduce(0) { $0 | (flags.contains($1.1) ? $1.2 : 0) }) }
+    var hold: CGEventFlags {
+        let base = flags.subtracting(.maskShift)
+        return base.isEmpty ? flags : base
+    }
+    func matches(_ code: Int, _ actual: CGEventFlags) -> Bool {
+        guard key == code, actual.intersection(Self.flagsMask) == flags, !actual.contains(.maskHelp) else { return false }
+        // Apple adds Fn on the dedicated navigation and function-key rows.
+        return !actual.contains(.maskSecondaryFn) || key >= 96
+    }
+}
+
+struct ShortcutBindings {
+    static let defaults = try! ShortcutBindings([:])
+    private(set) var values: [String:String] = [:]
+    private var chords: [BindingAction:[KeyChord]] = [:]
+    private(set) var restoreFlags: CGEventFlags = []
+
+    init(_ overrides: [String:String]) throws {
+        guard overrides.keys.allSatisfy({ BindingAction(rawValue: $0) != nil }) else { throw BindingError("存在未知的快捷键动作") }
+        for action in BindingAction.allCases {
+            let raw = (overrides[action.rawValue] ?? action.info.initial).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            values[action.rawValue] = raw
+            if raw == "off" { continue }
+            let alternatives = raw.components(separatedBy: ",")
+            guard action.scope != 0 && action != .taskRestore || alternatives.count == 1 else { throw BindingError("「\(action.info.label)」只接受一个组合键") }
+            for alternative in alternatives {
+                var parts = alternative.components(separatedBy: "+").map { $0.trimmingCharacters(in: .whitespaces) }
+                let name = action == .taskRestore ? nil : parts.popLast()
+                var flags = CGEventFlags()
+                for part in parts {
+                    let alias = ["control":"ctrl","option":"opt","alt":"opt","command":"cmd"][part] ?? part
+                    guard let flag = KeyChord.modifiers.first(where: { $0.0 == alias })?.1, !flags.contains(flag) else { throw BindingError("无效的修饰键「\(part)」") }
+                    flags.insert(flag)
+                }
+                guard let name else { restoreFlags = flags; continue }
+                let code: Int
+                if let known = KeyChord.keys[name] { code = known }
+                else if name.hasPrefix("keycode"), let n = Int(name.dropFirst(7)), (0...127).contains(n),
+                        ![54,55,56,57,58,59,60,61,62,63].contains(n) { code = n }
+                else { throw BindingError("不认识「\(name)」；请用键名或 keycode 加数字") }
+                let chord = KeyChord(key: code, flags: flags)
+                if let prior = chords.first(where: { $0.key.scope == action.scope && $0.value.contains(chord) }) {
+                    throw BindingError("「\(action.info.label)」与「\(prior.key.info.label)」键位重复")
+                }
+                chords[action,default:[]].append(chord)
+            }
+        }
+        for (open, scope) in [(BindingAction.taskNext,2),(.taskPrevious,2),(.paneNext,1),(.panePrevious,1)] {
+            guard let opener = first(open) else { continue }
+            for action in BindingAction.allCases where action.scope == scope {
+                for chord in chords[action] ?? [] {
+                    if !chord.flags.intersection(opener.hold).isEmpty { throw BindingError("「\(action.info.label)」中无需重复切换器按住的修饰键") }
+                    let expanded = KeyChord(key: chord.key, flags: chord.flags.union(opener.hold))
+                    if let conflict = [BindingAction.toggleGroup,.paneNext,.panePrevious,.taskNext,.taskPrevious,.swapLeft,.swapRight,.resizeLeft,.resizeRight].first(where: { first($0) == expanded }) {
+                        throw BindingError("切换器中的「\(action.info.label)」与「\(conflict.info.label)」键位重复")
+                    }
+                }
+            }
+        }
+    }
+
+    func first(_ action: BindingAction) -> KeyChord? { chords[action]?.first }
+    func match(_ action: BindingAction, _ key: Int, _ flags: CGEventFlags) -> Bool {
+        chords[action]?.contains(where: { $0.matches(key, flags) }) == true
+    }
+    func label(_ action: BindingAction) -> String {
+        let source = values[action.rawValue] ?? "off"
+        guard source != "off" else { return "未绑定" }
+        let glyphs = ["ctrl":"⌃","control":"⌃","opt":"⌥","alt":"⌥","option":"⌥","shift":"⇧","cmd":"⌘","command":"⌘",
+                      "left":"←","right":"→","up":"↑","down":"↓","tab":"Tab","escape":"Esc"]
+        return source.split(separator:"+").map { glyphs[String($0)] ?? $0.uppercased() }.joined()
+    }
+}

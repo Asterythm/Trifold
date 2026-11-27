@@ -1,0 +1,32 @@
+#!/usr/bin/env python3
+"""Run native checks using the production Swift sources."""
+from pathlib import Path
+import subprocess
+import tempfile
+
+root = Path(__file__).resolve().parents[1]
+manager = ["WindowLayout", "AppActivationHistory", "WindowManager"]
+suites = {
+    "AppActivationHistoryChecks": ["AppActivationHistory"],
+    "DividerLayoutChecks": ["WindowLayout"],
+    "GroupNavigationChecks": manager,
+    "RecentLayoutChecks": manager,
+    "WorkspaceGroupChecks": manager + ["WorkspaceGroups"],
+    "WorkspaceDividerChecks": ["WindowLayout", "WorkspaceDividers"],
+    "WorkspaceDividerKeyChecks": ["ShortcutBindings", "WindowLayout", "WorkspaceDividerKeys"],
+    "WorkspaceSwitcherChecks": ["ShortcutBindings", "WorkspaceSwitcher"],
+    "ShortcutBindingChecks": ["ShortcutBindings", "ShortcutAPI", "WorkspaceSwitcher", "WindowLayout", "WorkspaceDividerKeys"],
+}
+
+with tempfile.TemporaryDirectory(prefix="trifold-checks-") as temporary:
+    stage = Path(temporary)
+    for name, modules in suites.items():
+        sources = [root / "Sources" / "Trifold" / (module + ".swift") for module in modules]
+        test = (root / "Tests" / (name + ".swift")).read_text()
+        # Fixtures extend private types in the same source file.
+        combined = stage / (name + ".swift")
+        combined.write_text("\n".join(source.read_text() for source in sources) + "\n" + test)
+        executable = stage / name
+        flags = ["-parse-as-library"] if "@main" in test else []
+        subprocess.run(["xcrun", "swiftc", *flags, combined, "-o", executable], check=True)
+        subprocess.run([executable], check=True)
