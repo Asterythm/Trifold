@@ -1,98 +1,658 @@
 import AppKit
 
-final class ShortcutPreferences: NSObject {
-    private var window: NSWindow?
-    private var fields: [BindingAction:NSTextField] = [:]
-    private let status = NSTextField(wrappingLabelWithString: "")
-    private var baseline: [String:String] = [:]
-    private let apply: ([String:String]) throws -> ShortcutBindings
+private final class PreferencesCardView: NSView {
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.cornerRadius = 10
+        layer?.cornerCurve = .continuous
+        layer?.borderWidth = 1
+        updateColors()
+    }
 
-    init(apply: @escaping ([String:String]) throws -> ShortcutBindings) { self.apply = apply }
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateColors()
+    }
+
+    private func updateColors() {
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            layer?.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.045) : NSColor.black.withAlphaComponent(0.03)).cgColor
+            layer?.borderColor = NSColor.separatorColor.withAlphaComponent(isDark ? 0.35 : 0.25).cgColor
+        }
+    }
+}
+
+private final class ShortcutRecorderControl: NSView {
+    let action: BindingAction
+    private let pillButton = NSButton(title: "", target: nil, action: nil)
+    private let clearButton = NSButton()
+    private let resetButton = NSButton()
+    private var monitor: Any?
+    private(set) var isRecording = false
+
+    var onBeginRecording: ((ShortcutRecorderControl) -> Void)?
+    var onChange: ((BindingAction, String) -> Void)?
+
+    var rawValue: String = "" {
+        didSet { updateAppearance() }
+    }
+
+    init(action: BindingAction) {
+        self.action = action
+        super.init(frame: .zero)
+
+        pillButton.isBordered = false
+        pillButton.wantsLayer = true
+        pillButton.layer?.cornerRadius = 6
+        pillButton.layer?.cornerCurve = .continuous
+        pillButton.layer?.borderWidth = 1
+        pillButton.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
+        pillButton.target = self
+        pillButton.action = #selector(pillClicked)
+        pillButton.setAccessibilityLabel(action.info.label)
+        pillButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            pillButton.widthAnchor.constraint(equalToConstant: 148),
+            pillButton.heightAnchor.constraint(equalToConstant: 26),
+        ])
+
+        clearButton.isBordered = false
+        clearButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "停用")
+        clearButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        clearButton.contentTintColor = .tertiaryLabelColor
+        clearButton.toolTip = "停用此快捷键（设为 off）"
+        clearButton.target = self
+        clearButton.action = #selector(clearClicked)
+        clearButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            clearButton.widthAnchor.constraint(equalToConstant: 20),
+            clearButton.heightAnchor.constraint(equalToConstant: 20),
+        ])
+
+        resetButton.isBordered = false
+        resetButton.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "恢复默认")
+        resetButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        resetButton.contentTintColor = .secondaryLabelColor
+        resetButton.toolTip = "恢复默认（\(ShortcutBindings.format(action.info.initial))）"
+        resetButton.target = self
+        resetButton.action = #selector(resetClicked)
+        resetButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            resetButton.widthAnchor.constraint(equalToConstant: 20),
+            resetButton.heightAnchor.constraint(equalToConstant: 20),
+        ])
+
+        let stack = NSStackView(views: [pillButton, clearButton, resetButton])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+
+        updateAppearance()
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateAppearance()
+    }
+
+    @objc private func pillClicked() {
+        if isRecording {
+            stopRecording()
+        } else {
+            startRecording()
+        }
+    }
+
+    @objc private func clearClicked() {
+        stopRecording()
+        rawValue = "off"
+        onChange?(action, rawValue)
+    }
+
+    @objc private func resetClicked() {
+        stopRecording()
+        rawValue = action.info.initial
+        onChange?(action, rawValue)
+    }
+
+    func startRecording() {
+        guard !isRecording else { return }
+        onBeginRecording?(self)
+        isRecording = true
+        updateAppearance()
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown]) { [weak self] event in
+            guard let self else { return event }
+            if event.type == .leftMouseDown {
+                if let win = self.window, event.window === win {
+                    let local = self.convert(event.locationInWindow, from: nil)
+                    if !self.bounds.contains(local) {
+                        self.stopRecording()
+                    }
+                } else {
+                    self.stopRecording()
+                }
+                return event
+            }
+            let mods = event.modifierFlags.intersection([.control, .option, .shift, .command])
+            let code = Int(event.keyCode)
+            // Press Esc without modifiers to cancel recording (except for paneCancel, whose default is Esc).
+            if code == 53 && mods.isEmpty && self.action != .paneCancel {
+                self.stopRecording()
+                return nil
+            }
+            if let canonical = KeyChord.canonicalString(keyCode: code, modifiers: mods) {
+                self.rawValue = canonical
+                self.stopRecording()
+                self.onChange?(self.action, canonical)
+            }
+            return nil
+        }
+    }
+
+    func stopRecording() {
+        guard isRecording || monitor != nil else { return }
+        isRecording = false
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        updateAppearance()
+    }
+
+    private func setPillTitle(_ title: String, color: NSColor) {
+        let style = NSMutableParagraphStyle()
+        style.alignment = .center
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedSystemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: color,
+            .paragraphStyle: style,
+        ]
+        pillButton.attributedTitle = NSAttributedString(string: title, attributes: attrs)
+    }
+
+    private func updateAppearance() {
+        let normalized = rawValue.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        let isOff = normalized.isEmpty || normalized == "off"
+        let isDefault = normalized == action.info.initial
+
+        clearButton.isHidden = isRecording || isOff
+        resetButton.isHidden = isRecording || isDefault
+
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            if isRecording {
+                setPillTitle("按下快捷键…", color: .controlAccentColor)
+                pillButton.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
+                pillButton.layer?.borderColor = NSColor.controlAccentColor.cgColor
+                pillButton.layer?.borderWidth = 1.5
+            } else if isOff {
+                setPillTitle("未绑定", color: .tertiaryLabelColor)
+                pillButton.layer?.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.05) : NSColor.black.withAlphaComponent(0.04)).cgColor
+                pillButton.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.30).cgColor
+                pillButton.layer?.borderWidth = 1
+            } else {
+                setPillTitle(ShortcutBindings.format(normalized), color: .labelColor)
+                pillButton.layer?.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.10) : NSColor.white.withAlphaComponent(0.90)).cgColor
+                pillButton.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(isDark ? 0.45 : 0.35).cgColor
+                pillButton.layer?.borderWidth = 1
+            }
+        }
+    }
+
+    deinit {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+    }
+}
+
+private final class MultiKeyInputControl: NSView, NSTextFieldDelegate {
+    let action: BindingAction
+    let textField = NSTextField()
+    private let previewLabel = NSTextField(labelWithString: "")
+    private let resetButton = NSButton()
+    var onChange: ((BindingAction, String) -> Void)?
+
+    var rawValue: String {
+        get { textField.stringValue }
+        set {
+            textField.stringValue = newValue
+            refreshPreview()
+        }
+    }
+
+    init(action: BindingAction) {
+        self.action = action
+        super.init(frame: .zero)
+
+        textField.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
+        textField.placeholderString = "键名或 off"
+        textField.delegate = self
+        textField.setAccessibilityLabel(action.info.label)
+        textField.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            textField.widthAnchor.constraint(equalToConstant: 146),
+        ])
+
+        previewLabel.font = .monospacedSystemFont(ofSize: 11, weight: .medium)
+        previewLabel.textColor = .secondaryLabelColor
+        previewLabel.alignment = .right
+        previewLabel.lineBreakMode = .byTruncatingTail
+        previewLabel.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            previewLabel.widthAnchor.constraint(equalToConstant: 72),
+        ])
+
+        resetButton.isBordered = false
+        resetButton.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "恢复默认")
+        resetButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
+        resetButton.contentTintColor = .secondaryLabelColor
+        resetButton.toolTip = "恢复默认（\(action.info.initial)）"
+        resetButton.target = self
+        resetButton.action = #selector(resetClicked)
+        resetButton.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            resetButton.widthAnchor.constraint(equalToConstant: 20),
+            resetButton.heightAnchor.constraint(equalToConstant: 20),
+        ])
+
+        let stack = NSStackView(views: [textField, previewLabel, resetButton])
+        stack.orientation = .horizontal
+        stack.alignment = .centerY
+        stack.spacing = 6
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: topAnchor),
+            stack.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+        ])
+    }
+
+    required init?(coder: NSCoder) { nil }
+
+    func controlTextDidChange(_ obj: Notification) {
+        refreshPreview()
+        onChange?(action, textField.stringValue)
+    }
+
+    @objc private func resetClicked() {
+        textField.stringValue = action.info.initial
+        refreshPreview()
+        onChange?(action, textField.stringValue)
+    }
+
+    private func refreshPreview() {
+        let normalized = textField.stringValue.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        previewLabel.stringValue = ShortcutBindings.format(normalized)
+        resetButton.isHidden = normalized == action.info.initial
+    }
+}
+
+final class ShortcutPreferences: NSObject, NSWindowDelegate {
+    private var window: NSWindow?
+    private var recorders: [BindingAction: ShortcutRecorderControl] = [:]
+    private var multiInputs: [BindingAction: MultiKeyInputControl] = [:]
+    private var pages: [NSView] = []
+    private let segmented = NSSegmentedControl(labels: ["窗口与切换", "组内切换器", "应用切换器"], trackingMode: .selectOne, target: nil, action: nil)
+    private let hintLabel = NSTextField(wrappingLabelWithString: "")
+    private let statusIcon = NSImageView()
+    private let statusLabel = NSTextField(wrappingLabelWithString: "")
+    private let revertButton = NSButton(title: "撤销更改", target: nil, action: nil)
+    private let saveButton = NSButton(title: "保存", target: nil, action: nil)
+
+    private var baseline: [String: String] = [:]
+    private var draft: [String: String] = [:]
+    private let apply: ([String: String]) throws -> ShortcutBindings
+    var onDidSave: ((ShortcutBindings) -> Void)?
+
+    init(apply: @escaping ([String: String]) throws -> ShortcutBindings) {
+        self.apply = apply
+        super.init()
+    }
 
     func show(_ settings: ShortcutBindings) {
         if window == nil { makeWindow() }
         if window?.isVisible != true {
             baseline = settings.values
-            for (action, field) in fields { field.stringValue = baseline[action.rawValue] ?? "" }
-            status.stringValue = ""
+            draft = settings.values
+            syncControlsFromDraft()
+            setStatus(message: "", kind: .neutral)
+            updateDirtyButtons()
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
     }
 
-    private func makeWindow() {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 522, height: 510),
-                              styleMask: [.titled,.closable], backing: .buffered, defer: false)
-        window.title = "Trifold 快捷键"
-        window.isReleasedWhenClosed = false
-        window.center()
-        self.window = window
-        let tabs = NSTabView(frame: NSRect(x: 16, y: 72, width: 490, height: 426))
-        window.contentView?.addSubview(tabs)
-        for (scope, title) in ["窗口与切换", "组内切换器", "应用切换器"].enumerated() {
-            let item = NSTabViewItem(identifier: scope)
-            item.label = title
-            let page = NSView()
-            let stack = NSStackView()
-            stack.orientation = .vertical
-            stack.alignment = .leading
-            stack.spacing = 5
-            stack.translatesAutoresizingMaskIntoConstraints = false
-            page.addSubview(stack)
-            NSLayoutConstraint.activate([stack.topAnchor.constraint(equalTo: page.topAnchor, constant: 10),
-                                         stack.leadingAnchor.constraint(equalTo: page.leadingAnchor, constant: 12)])
-            let hint = NSTextField(labelWithString: scope == 0 ? "输入组合键，如 ctrl+opt+h。输入 off 可停用。" :
-                                   "按住切换器修饰键时生效。多个备选键用英文逗号分隔。")
-            hint.font = .systemFont(ofSize: 12)
-            hint.textColor = .secondaryLabelColor
-            stack.addArrangedSubview(hint)
-            for action in BindingAction.allCases where action.scope == scope {
-                let name = NSTextField(labelWithString: action.info.label)
-                name.widthAnchor.constraint(equalToConstant: 168).isActive = true
-                let input = NSTextField()
-                input.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-                input.widthAnchor.constraint(equalToConstant: 255).isActive = true
-                input.setAccessibilityLabel(action.info.label)
-                fields[action] = input
-                let row = NSStackView(views: [name,input])
-                row.spacing = 8
-                stack.addArrangedSubview(row)
-            }
-            item.view = page
-            tabs.addTabViewItem(item)
+    private enum StatusKind { case neutral, success, error }
+
+    private func setStatus(message: String, kind: StatusKind) {
+        statusLabel.stringValue = message
+        if message.isEmpty {
+            statusIcon.isHidden = true
+            return
         }
-        status.frame = NSRect(x: 25, y: 46, width: 470, height: 24)
-        status.font = .systemFont(ofSize: 12)
-        window.contentView?.addSubview(status)
-        let reset = NSButton(title: "恢复默认值", target: self, action: #selector(resetFields))
-        reset.frame = NSRect(x: 18, y: 12, width: 110, height: 30)
-        let save = NSButton(title: "保存", target: self, action: #selector(saveFields))
-        save.frame = NSRect(x: 414, y: 12, width: 90, height: 30)
-        save.keyEquivalent = "\r"
-        window.contentView?.addSubview(reset)
-        window.contentView?.addSubview(save)
+        statusIcon.isHidden = false
+        switch kind {
+        case .neutral:
+            statusIcon.image = NSImage(systemSymbolName: "info.circle.fill", accessibilityDescription: nil)
+            statusIcon.contentTintColor = .secondaryLabelColor
+            statusLabel.textColor = .secondaryLabelColor
+        case .success:
+            statusIcon.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: nil)
+            statusIcon.contentTintColor = .systemGreen
+            statusLabel.textColor = .secondaryLabelColor
+        case .error:
+            statusIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: nil)
+            statusIcon.contentTintColor = .systemRed
+            statusLabel.textColor = .systemRed
+        }
+    }
+
+    private func makeWindow() {
+        let win = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 528, height: 556),
+            styleMask: [.titled, .closable],
+            backing: .buffered,
+            defer: false
+        )
+        win.title = "Trifold 快捷键"
+        win.isReleasedWhenClosed = false
+        win.delegate = self
+
+        let backdrop = NSVisualEffectView()
+        backdrop.material = .windowBackground
+        backdrop.blendingMode = .behindWindow
+        backdrop.state = .active
+        win.contentView = backdrop
+
+        let root = NSStackView()
+        root.orientation = .vertical
+        root.alignment = .leading
+        root.spacing = 12
+        root.translatesAutoresizingMaskIntoConstraints = false
+        backdrop.addSubview(root)
+
+        NSLayoutConstraint.activate([
+            root.topAnchor.constraint(equalTo: backdrop.topAnchor, constant: 16),
+            root.leadingAnchor.constraint(equalTo: backdrop.leadingAnchor, constant: 20),
+            root.trailingAnchor.constraint(equalTo: backdrop.trailingAnchor, constant: -20),
+            root.bottomAnchor.constraint(equalTo: backdrop.bottomAnchor, constant: -16),
+        ])
+
+        // Top Segmented Tab Bar
+        segmented.selectedSegment = 0
+        segmented.segmentStyle = .rounded
+        segmented.target = self
+        segmented.action = #selector(tabChanged)
+        let segmentContainer = NSStackView(views: [segmented])
+        segmentContainer.orientation = .horizontal
+        segmentContainer.alignment = .centerY
+        segmentContainer.distribution = .gravityAreas
+        root.addArrangedSubview(segmentContainer)
+        segmentContainer.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+
+        // Hint Label
+        hintLabel.font = .systemFont(ofSize: 12)
+        hintLabel.textColor = .secondaryLabelColor
+        hintLabel.maximumNumberOfLines = 2
+        root.addArrangedSubview(hintLabel)
+        hintLabel.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+
+        // Pages Container
+        let pageHost = NSView()
+        pageHost.translatesAutoresizingMaskIntoConstraints = false
+        pageHost.setContentHuggingPriority(.defaultLow, for: .vertical)
+        root.addArrangedSubview(pageHost)
+        pageHost.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+
+        for scope in 0...2 {
+            let page = buildPage(for: scope)
+            page.translatesAutoresizingMaskIntoConstraints = false
+            page.isHidden = scope != 0
+            pageHost.addSubview(page)
+            NSLayoutConstraint.activate([
+                page.topAnchor.constraint(equalTo: pageHost.topAnchor),
+                page.leadingAnchor.constraint(equalTo: pageHost.leadingAnchor),
+                page.trailingAnchor.constraint(equalTo: pageHost.trailingAnchor),
+                page.bottomAnchor.constraint(lessThanOrEqualTo: pageHost.bottomAnchor),
+            ])
+            pages.append(page)
+        }
+
+        // Status Bar
+        statusIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .medium)
+        statusIcon.translatesAutoresizingMaskIntoConstraints = false
+        statusIcon.isHidden = true
+        NSLayoutConstraint.activate([
+            statusIcon.widthAnchor.constraint(equalToConstant: 16),
+            statusIcon.heightAnchor.constraint(equalToConstant: 16),
+        ])
+
+        statusLabel.font = .systemFont(ofSize: 12)
+        statusLabel.maximumNumberOfLines = 2
+
+        let statusRow = NSStackView(views: [statusIcon, statusLabel])
+        statusRow.orientation = .horizontal
+        statusRow.alignment = .centerY
+        statusRow.spacing = 6
+        statusRow.translatesAutoresizingMaskIntoConstraints = false
+        statusRow.heightAnchor.constraint(greaterThanOrEqualToConstant: 20).isActive = true
+        root.addArrangedSubview(statusRow)
+        statusRow.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+
+        // Footer Separator + Buttons
+        let footerSep = NSBox()
+        footerSep.boxType = .separator
+        root.addArrangedSubview(footerSep)
+        footerSep.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+
+        let resetAll = NSButton(title: "恢复全部默认", target: self, action: #selector(resetFields))
+        resetAll.bezelStyle = .rounded
+
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+        revertButton.bezelStyle = .rounded
+        revertButton.target = self
+        revertButton.action = #selector(revertFields)
+
+        saveButton.bezelStyle = .rounded
+        saveButton.keyEquivalent = "\r"
+        saveButton.target = self
+        saveButton.action = #selector(saveFields)
+
+        let footer = NSStackView(views: [resetAll, spacer, revertButton, saveButton])
+        footer.orientation = .horizontal
+        footer.alignment = .centerY
+        footer.spacing = 8
+        root.addArrangedSubview(footer)
+        footer.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
+
+        updateHint(for: 0)
+        win.layoutIfNeeded()
+        win.center()
+        self.window = win
+    }
+
+    private func buildPage(for scope: Int) -> NSView {
+        let card = PreferencesCardView()
+        let stack = NSStackView()
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 0
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        card.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            stack.topAnchor.constraint(equalTo: card.topAnchor, constant: 4),
+            stack.bottomAnchor.constraint(equalTo: card.bottomAnchor, constant: -4),
+            stack.leadingAnchor.constraint(equalTo: card.leadingAnchor, constant: 14),
+            stack.trailingAnchor.constraint(equalTo: card.trailingAnchor, constant: -14),
+        ])
+
+        let actions = BindingAction.allCases.filter { $0.scope == scope }
+        for (index, action) in actions.enumerated() {
+            if index > 0 {
+                let divider = NSBox()
+                divider.boxType = .separator
+                stack.addArrangedSubview(divider)
+                divider.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+            }
+
+            let name = NSTextField(labelWithString: action.info.label)
+            name.font = .systemFont(ofSize: 13)
+            name.textColor = .labelColor
+
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(.defaultLow, for: .horizontal)
+
+            let control: NSView
+            if scope == 0 || scope == 1 {
+                let recorder = ShortcutRecorderControl(action: action)
+                recorder.onBeginRecording = { [weak self] active in
+                    self?.stopAllRecordings(except: active)
+                }
+                recorder.onChange = { [weak self] changedAction, newValue in
+                    self?.handleDraftChange(action: changedAction, value: newValue)
+                }
+                recorders[action] = recorder
+                control = recorder
+            } else {
+                let multi = MultiKeyInputControl(action: action)
+                multi.onChange = { [weak self] changedAction, newValue in
+                    self?.handleDraftChange(action: changedAction, value: newValue)
+                }
+                multiInputs[action] = multi
+                control = multi
+            }
+
+            let row = NSStackView(views: [name, spacer, control])
+            row.orientation = .horizontal
+            row.alignment = .centerY
+            row.spacing = 10
+            row.edgeInsets = NSEdgeInsets(top: 6, left: 0, bottom: 6, right: 0)
+            stack.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        }
+        return card
+    }
+
+    private func stopAllRecordings(except active: ShortcutRecorderControl? = nil) {
+        for recorder in recorders.values where recorder !== active {
+            recorder.stopRecording()
+        }
+    }
+
+    private func handleDraftChange(action: BindingAction, value: String) {
+        draft[action.rawValue] = value
+        updateDirtyButtons()
+        if hasUnsavedChanges {
+            setStatus(message: "有未保存的更改，点击「保存」使其立即生效。", kind: .neutral)
+        } else {
+            setStatus(message: "", kind: .neutral)
+        }
+    }
+
+    private var hasUnsavedChanges: Bool {
+        BindingAction.allCases.contains { action in
+            let current = (draft[action.rawValue] ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            let saved = (baseline[action.rawValue] ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+            return current != saved
+        }
+    }
+
+    private func updateDirtyButtons() {
+        let dirty = hasUnsavedChanges
+        revertButton.isEnabled = dirty
+        saveButton.isEnabled = dirty
+    }
+
+    private func syncControlsFromDraft() {
+        for (action, recorder) in recorders {
+            recorder.rawValue = draft[action.rawValue] ?? ""
+        }
+        for (action, multi) in multiInputs {
+            multi.rawValue = draft[action.rawValue] ?? ""
+        }
+    }
+
+    private func updateHint(for scope: Int) {
+        switch scope {
+        case 0:
+            hintLabel.stringValue = "点击右侧按键框后直接按下组合键即可录制；按 Esc 取消，点 × 可停用。"
+        case 1:
+            hintLabel.stringValue = "按住组内切换器修饰键时生效。点击按键框即可录制新的退出键。"
+        default:
+            hintLabel.stringValue = "按住应用切换器修饰键时生效。多个备选键用英文逗号分隔（如 up, down），输入 off 可停用。"
+        }
+    }
+
+    @objc private func tabChanged() {
+        stopAllRecordings()
+        let selected = segmented.selectedSegment
+        for (index, page) in pages.enumerated() {
+            page.isHidden = index != selected
+        }
+        updateHint(for: selected)
     }
 
     @objc private func resetFields() {
-        for (action, field) in fields { field.stringValue = action.info.initial }
-        status.textColor = .secondaryLabelColor
-        status.stringValue = "点击保存以应用默认键位。"
+        stopAllRecordings()
+        for action in BindingAction.allCases {
+            draft[action.rawValue] = action.info.initial
+        }
+        syncControlsFromDraft()
+        updateDirtyButtons()
+        setStatus(message: "已填入默认键位，点击「保存」以应用。", kind: .neutral)
+    }
+
+    @objc private func revertFields() {
+        stopAllRecordings()
+        draft = baseline
+        syncControlsFromDraft()
+        updateDirtyButtons()
+        setStatus(message: "已撤销未保存的更改。", kind: .neutral)
     }
 
     @objc private func saveFields() {
+        stopAllRecordings()
         window?.makeFirstResponder(nil)
-        let changes = fields.reduce(into: [String:String]()) { edits, pair in
-            let (action, field) = pair
-            if field.stringValue != baseline[action.rawValue] { edits[action.rawValue] = field.stringValue }
+        let changes = BindingAction.allCases.reduce(into: [String: String]()) { edits, action in
+            let value = draft[action.rawValue] ?? ""
+            if value != baseline[action.rawValue] {
+                edits[action.rawValue] = value
+            }
         }
         do {
-            baseline = try apply(changes).values
-            for (action, field) in fields { field.stringValue = baseline[action.rawValue] ?? "" }
-            status.textColor = .secondaryLabelColor
-            status.stringValue = "已保存，快捷键已生效。"
+            let updated = try apply(changes)
+            baseline = updated.values
+            draft = updated.values
+            syncControlsFromDraft()
+            updateDirtyButtons()
+            setStatus(message: "已保存，快捷键已立即生效。", kind: .success)
+            onDidSave?(updated)
         } catch {
-            status.textColor = .systemRed
-            status.stringValue = error.localizedDescription
+            setStatus(message: error.localizedDescription, kind: .error)
         }
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        stopAllRecordings()
     }
 }

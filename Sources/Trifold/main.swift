@@ -18,7 +18,7 @@ private let shortcutReleased: EventHandlerUPP = { _, event, _ in
     return noErr
 }
 
-private final class AppDelegate: NSObject, NSApplicationDelegate {
+private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let windows = WorkspaceGroups()
     private let switcherHUD = WorkspaceSwitcherHUD()
     private lazy var nativeEntries = NativeGroupEntries { [weak self] id in
@@ -61,11 +61,32 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
     private var toggleID: UInt32 = 0
-    private let toggleItem = NSMenuItem(title: "创建或解散当前组", action: #selector(toggleWindows), keyEquivalent: "")
+    private let permissionItem = NSMenuItem(title: "需要辅助功能权限 — 点击授权…", action: #selector(showOnboarding), keyEquivalent: "")
+    private let permissionSeparator = NSMenuItem.separator()
+    private let toggleItem = NSMenuItem(title: "并排最近窗口", action: #selector(toggleWindows), keyEquivalent: "")
+    private let cheatSheetMenu = NSMenu(title: "快捷键速查")
+    private let loginMenuItem = NSMenuItem(title: "开机自动启动", action: #selector(toggleLoginItem), keyEquivalent: "")
     private var bindings = ShortcutBindings.defaults
     private var shortcutLabel: String { bindings.label(.toggleGroup) }
     private var shortcutAPI: ShortcutAPI?
-    private lazy var preferences = ShortcutPreferences { [unowned self] changes in try self.applyBindings(changes) }
+    private lazy var preferences: ShortcutPreferences = {
+        let controller = ShortcutPreferences { [unowned self] changes in try self.applyBindings(changes) }
+        controller.onDidSave = { [weak self] _ in self?.onboarding.refreshShortcuts() }
+        return controller
+    }()
+    private lazy var onboarding = OnboardingWindow(
+        bindings: { [unowned self] in self.bindings },
+        onOpenAccessibility: { [weak self] in self?.openSettings() },
+        onOpenShortcuts: { [weak self] in self?.editShortcuts() },
+        onTryNow: { [weak self] in self?.toggleWindows() },
+        onTrustChanged: { [weak self] trusted in
+            guard let self else { return }
+            self.refreshStatusBarAppearance()
+            if trusted {
+                self.showStatus("已就绪 · 按 \(self.shortcutLabel) 分组窗口")
+            }
+        }
+    )
     private static let bindingsKey = "ShortcutBindings.v1"
 
     func ownsToggle(_ id: UInt32) -> Bool { hotKey != nil && id == toggleID }
@@ -101,15 +122,75 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         UserDefaults.standard.set(updated.values.filter { ShortcutBindings.defaults.values[$0.key] != $0.value }, forKey: Self.bindingsKey)
         refreshShortcutLabels()
         refreshPaneHotKeys()
+        onboarding.refreshShortcuts()
         return updated
     }
 
     private func refreshShortcutLabels() {
-        toggleItem.title = "创建或解散当前组    " + shortcutLabel
-        statusItem.button?.toolTip = appName + " · " + toggleItem.title
+        let actionTitle = windows.isFrontWindowGrouped ? "解散当前窗口组" : "并排最近窗口"
+        toggleItem.title = "\(actionTitle)    \(shortcutLabel)"
+        refreshCheatSheetMenu()
+        refreshStatusBarAppearance()
+    }
+
+    private func refreshCheatSheetMenu() {
+        cheatSheetMenu.removeAllItems()
+        for action in BindingAction.allCases where action.scope == 0 {
+            let item = NSMenuItem(title: "\(action.info.label)    \(bindings.label(action))", action: nil, keyEquivalent: "")
+            item.isEnabled = false
+            cheatSheetMenu.addItem(item)
+        }
+    }
+
+    private func refreshStatusBarAppearance() {
+        guard let button = statusItem?.button else { return }
+        let trusted = AXIsProcessTrusted()
+        button.appearsDisabled = !trusted
+        if !trusted {
+            button.toolTip = "\(appName) · 需要辅助功能权限"
+        } else {
+            let count = windows.activeGroupCount
+            button.toolTip = count > 0
+                ? "\(appName) · \(count) 个活跃窗口组 · \(shortcutLabel)"
+                : "\(appName) · \(shortcutLabel) 创建或解散当前组"
+        }
     }
 
     @objc private func editShortcuts() { preferences.show(bindings) }
+    @objc private func showOnboarding() { onboarding.show() }
+
+    @objc private func toggleLoginItem() {
+        let next = !LoginItemManager.isEnabled
+        do {
+            try LoginItemManager.setEnabled(next)
+            loginMenuItem.state = LoginItemManager.isEnabled ? .on : .off
+            if next && LoginItemManager.requiresApproval {
+                showStatus("请在「系统设置 → 登录项」中允许 \(appName)")
+                LoginItemManager.openLoginItemsSettings()
+            } else {
+                showStatus(next ? "已开启开机自动启动" : "已关闭开机自动启动")
+            }
+        } catch {
+            showStatus("开机启动设置失败")
+            os_log("Login item error: %{public}@", log: log, type: .error, error.localizedDescription)
+        }
+    }
+
+    func menuWillOpen(_ menu: NSMenu) {
+        let trusted = AXIsProcessTrusted()
+        permissionItem.isHidden = trusted
+        permissionSeparator.isHidden = trusted
+        let actionTitle = windows.isFrontWindowGrouped ? "解散当前窗口组" : "并排最近窗口"
+        toggleItem.title = "\(actionTitle)    \(shortcutLabel)"
+        loginMenuItem.state = LoginItemManager.isEnabled ? .on : .off
+        if !trusted {
+            lastAction.title = "等待辅助功能权限"
+        } else if lastAction.title == "等待辅助功能权限" || lastAction.title == "就绪" {
+            let count = windows.activeGroupCount
+            lastAction.title = count > 0 ? "当前 \(count) 个窗口组运行中" : "就绪 · 打开 2–3 个窗口即可分组"
+        }
+        refreshStatusBarAppearance()
+    }
 
     private let log = OSLog(subsystem: "org.trifoldapp.Trifold", category: "app")
     private let lastAction = NSMenuItem(title: "就绪", action: nil, keyEquivalent: "")
@@ -147,7 +228,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             guard let self, self.taskRevision == revision else { return }
             let items = session.items.map { choice -> SwitcherItem in
                 var item = SwitcherItem(id: .task(choice.target), app: choice.app)
-                if case let .group(id) = choice.target { item.groupIcon = self.nativeEntries.icon(for: id) }
+                if case let .group(id) = choice.target {
+                    item.groupIcon = self.nativeEntries.icon(for: id)
+                    item.groupTitle = self.windows.groupTitle(for: id)
+                }
                 return item
             }
             self.switcherHUD.show(items: items, selected: session.selected, on: session.screen)
@@ -279,15 +363,33 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         let menu = NSMenu()
+        menu.delegate = self
+
+        permissionItem.target = self
+        permissionItem.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "需要权限")
+        menu.addItem(permissionItem)
+        menu.addItem(permissionSeparator)
+
         toggleItem.target = self
         menu.addItem(toggleItem)
+        lastAction.isEnabled = false
         menu.addItem(lastAction)
         menu.addItem(.separator())
-        let shortcuts = menu.addItem(withTitle: "快捷键设置…", action: #selector(editShortcuts), keyEquivalent: "")
+
+        let cheatSheetItem = NSMenuItem(title: "快捷键速查", action: nil, keyEquivalent: "")
+        cheatSheetItem.submenu = cheatSheetMenu
+        menu.addItem(cheatSheetItem)
+
+        let shortcuts = menu.addItem(withTitle: "快捷键设置…", action: #selector(editShortcuts), keyEquivalent: ",")
         shortcuts.target = self
-        let access = menu.addItem(withTitle: "打开辅助功能设置…", action: #selector(openSettings),
-                                  keyEquivalent: "")
-        access.target = self
+
+        loginMenuItem.target = self
+        menu.addItem(loginMenuItem)
+
+        let guide = menu.addItem(withTitle: "快速上手与权限…", action: #selector(showOnboarding), keyEquivalent: "")
+        guide.target = self
+
+        menu.addItem(.separator())
         menu.addItem(withTitle: "退出 \(appName)", action: #selector(NSApplication.terminate(_:)),
                      keyEquivalent: "q")
         statusItem.menu = menu
@@ -309,9 +411,10 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         os_log("Shortcuts API: %{public}d, accessibility: %{public}d", log: log, type: .default,
                Int32(shortcutAPI?.available == true ? 1 : 0), Int32(AXIsProcessTrusted() ? 1 : 0))
-        if !AXIsProcessTrusted() {
-            let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
-            _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
+        if !AXIsProcessTrusted() || !OnboardingWindow.hasCompleted {
+            DispatchQueue.main.async { [weak self] in
+                self?.onboarding.show()
+            }
         }
     }
 
@@ -328,23 +431,19 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         isPlacingWindows = true
         defer { isPlacingWindows = false }
         guard AXIsProcessTrusted() else {
-            lastAction.title = "等待辅助功能权限"
-            NSApp.activate(ignoringOtherApps: true)
-            let alert = NSAlert()
-            alert.messageText = "允许 \(appName) 移动窗口"
-            alert.informativeText = "在「隐私与安全性 → 辅助功能」里打开 \(appName)，然后回到桌面按 \(shortcutLabel)。"
-            alert.addButton(withTitle: "打开设置")
-            alert.addButton(withTitle: "稍后")
-            if alert.runModal() == .alertFirstButtonReturn { openSettings() }
+            showStatus("等待辅助功能权限")
+            onboarding.show()
             return
         }
         switcher.cancelGesture()
-        var message = windows.toggle()
+        let baseMessage = windows.toggle()
+        var logMessage = baseMessage
+        var statusMessage = baseMessage
         clearMenuMessage?.cancel()
         if let button = statusItem.button, button.image != nil {
             button.title = ""
-            if !message.hasPrefix("已") {
-                button.title = " " + message
+            if !baseMessage.hasPrefix("已") {
+                button.title = " " + baseMessage
                 let clear = DispatchWorkItem { [weak button] in button?.title = "" }
                 clearMenuMessage = clear
                 DispatchQueue.main.asyncAfter(deadline: .now() + 3, execute: clear)
@@ -355,26 +454,31 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
             let enabled = switcher.start()
             refreshPaneHotKeys()
             let hasSharedEdge = windows.dividerFrames().count >= 2
-            if dividers.start(), hasSharedEdge { message += "，可拖动分界" }
+            if dividers.start(), hasSharedEdge { logMessage += "，可拖动分界" }
             if dividerKeys.start() {
-                if hasSharedEdge { message += " · 分界 " + bindings.label(.resizeLeft) + " / " + bindings.label(.resizeRight) }
-                message += " · 交换 " + bindings.label(.swapLeft) + " / " + bindings.label(.swapRight)
+                if hasSharedEdge { logMessage += " · 分界 " + bindings.label(.resizeLeft) + " / " + bindings.label(.resizeRight) }
+                logMessage += " · 交换 " + bindings.label(.swapLeft) + " / " + bindings.label(.swapRight)
             }
             dividers.refreshFrames()
             os_log("Workspace shortcut enabled: %{public}d", log: log, type: .default, Int32(enabled ? 1 : 0))
-            if enabled { message += " · 切组或应用 " + bindings.label(.taskNext) + " · 切栏 " + bindings.label(.paneNext) }
-            else { message += "，切换快捷键暂不可用" }
+            if enabled {
+                logMessage += " · 切组或应用 " + bindings.label(.taskNext) + " · 切栏 " + bindings.label(.paneNext)
+            } else {
+                logMessage += "，切换快捷键暂不可用"
+                statusMessage += "（切换快捷键暂不可用）"
+            }
         } else {
             dividerKeys.stop()
             dividers.stop()
             switcher.stop()
         }
-        os_log("Layout: %{public}@", log: log, type: .default, message)
-        showStatus(message)
+        os_log("Layout: %{public}@", log: log, type: .default, logMessage)
+        showStatus(statusMessage)
     }
 
     private func syncNativeEntries() {
         nativeEntries.sync(windows.nativeGroups)
+        refreshStatusBarAppearance()
     }
 
     private func showStatus(_ message: String) {
@@ -389,7 +493,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        DispatchQueue.main.async { [weak self] in self?.toggleWindows() }
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            if !AXIsProcessTrusted() {
+                self.onboarding.show()
+            } else {
+                self.toggleWindows()
+            }
+        }
         return true
     }
 

@@ -1,24 +1,39 @@
 # Trifold
 
-Trifold is a macOS menu bar app that groups two or three windows into adjustable, side-by-side columns on the current display and Space. Bring a group back together with the app switcher, or cycle through just its windows. The menu and settings are in Simplified Chinese.
+Trifold is a lightweight macOS menu bar app that groups two or three windows into adjustable, side-by-side columns on the current display and Space. Bring a group back together with the app switcher, or cycle through just its windows. The in-app menu and settings are in Simplified Chinese.
 
-## Install
+## Quick Start
 
-Download the DMG from the [latest release](../../releases/latest), open it, and drag **Trifold** to **Applications**. Version 1.11 targets Apple Silicon and macOS 13 or later. The download is ad-hoc signed and has not been notarized by Apple. macOS may ask you to approve it under **System Settings → Privacy & Security** on first launch.
+### Option 1: Download Release DMG
+1. Download the DMG from the [latest release](../../releases/latest), open it, and drag **Trifold** to **Applications**.
+2. Open **Trifold**. On first launch, the built-in onboarding window guides you through granting **Accessibility** permission (detected automatically as soon as you toggle it on), displays your core shortcuts, and lets you enable **Launch at Login** in one click.
 
-Open Trifold and enable it under **System Settings → Privacy & Security → Accessibility** so it can arrange windows and handle shortcuts.
+> **Note on Gatekeeper**: Releases target Apple Silicon and macOS 13+, and are ad-hoc signed (not notarized by Apple). If macOS warns on first launch, approve Trifold under **System Settings → Privacy & Security**, or run `xattr -dr com.apple.quarantine /Applications/Trifold.app`.
 
-## Use
+### Option 2: One-Command Build & Install from Source
+On any Mac (Apple Silicon or Intel) with Xcode Command Line Tools installed:
+
+```sh
+./scripts/install.sh
+```
+
+This builds `Trifold.app` for your Mac's architecture, installs it to `/Applications/Trifold.app`, and launches it right away.
+
+## Default Shortcuts
 
 | Default shortcut | Action |
 | --- | --- |
-| Control + Option + J | Group recently active windows, or dissolve the focused group |
-| Option + Tab / Option + Shift + Tab | Move forward or backward within the group |
-| Command + Tab / Command + Shift + Tab | Move between groups and other apps |
-| Control + Option + ← / → | Adjust the divider. Hold to accelerate |
-| Control + Option + Shift + ← / → | Swap the focused window with its neighbor, keeping its width |
+| `⌃⌥J` (Control + Option + J) | Group recently active windows, or dissolve the focused group |
+| `⌥Tab` / `⌥⇧Tab` | Move forward or backward within the group |
+| `⌘Tab` / `⌘⇧Tab` | Move between groups (showing member app names) and other apps |
+| `⌃⌥←` / `⌃⌥→` | Adjust the divider (hold to accelerate), or drag the seam with the mouse |
+| `⌃⌥⇧←` / `⌃⌥⇧→` | Swap the focused window with its neighbor, keeping its width |
 
-Open **快捷键设置…** in the menu bar to change the bindings. The built-in CLI can change the same settings while Trifold is running.
+### Customizing Shortcuts & Startup
+- Open **Shortcut Settings** (`⌘,`) from the menu bar to record new shortcuts interactively by pressing the key combination, disable a binding, or reset individual rows.
+- Toggle **Launch at Login** directly from the menu bar or the onboarding guide.
+- View all active global bindings anytime from the quick-reference submenu in the menu bar.
+- The built-in CLI can inspect or update the same settings while Trifold is running:
 
 ```sh
 cli=/Applications/Trifold.app/Contents/MacOS/Trifold
@@ -29,13 +44,15 @@ cli=/Applications/Trifold.app/Contents/MacOS/Trifold
 
 Use `off` to disable a binding. Use `shortcuts reset` to restore all defaults.
 
-## Build and test
+## Build, Package, and Test
 
-On a Mac with Xcode Command Line Tools and Python 3, run the following from the repository root. The disk image is written to `dist/`.
+On a Mac with Xcode Command Line Tools and Python 3, run from the repository root:
 
 ```sh
 python3 scripts/test.py
 ./scripts/package.sh
 ```
+
+The disk image is written to `dist/` (override the architecture with `ARCH=x86_64 ./scripts/package.sh` if needed).
 
 The activation-history check uses running app identities as fixtures. Run the checks in a signed-in macOS desktop session with at least three regular apps and one accessory app running.

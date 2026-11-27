@@ -171,20 +171,33 @@ final class WorkspaceDividers: NSObject {
             panel = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
                             backing: .buffered, defer: false)
             panel.isOpaque = false
-            panel.hasShadow = false
+            panel.hasShadow = true
             panel.ignoresMouseEvents = true
             panel.hidesOnDeactivate = false
             panel.collectionBehavior = [.transient, .ignoresCycle]
             panel.level = .floating
             panel.animationBehavior = .none
-            panel.backgroundColor = .controlAccentColor
+            panel.backgroundColor = .clear
+            let pill = NSView()
+            pill.wantsLayer = true
+            pill.layer?.cornerCurve = .continuous
+            panel.contentView = pill
             guide = panel
         }
         let minY = max(drag.left.minY, drag.right.minY)
         let maxY = min(drag.left.maxY, drag.right.maxY)
-        let height = hovering ? min(40, maxY - minY) : maxY - minY
+        let width: CGFloat = hovering ? 5 : 3
+        let height = hovering ? min(48, maxY - minY) : maxY - minY
         let y = hovering ? min(maxY - height, max(minY, drag.down.y - height / 2)) : minY
-        panel.setFrame(CGRect(x: x - 1.5, y: top - y - height, width: 3, height: height), display: true)
+        panel.setFrame(CGRect(x: x - width / 2, y: top - y - height, width: width, height: height), display: true)
+        if let bar = panel.contentView {
+            bar.wantsLayer = true
+            bar.layer?.cornerRadius = width / 2
+            bar.layer?.cornerCurve = .continuous
+            bar.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(hovering ? 0.88 : 1.0).cgColor
+            bar.layer?.borderWidth = hovering ? 0.5 : 0
+            bar.layer?.borderColor = hovering ? NSColor.white.withAlphaComponent(0.45).cgColor : nil
+        }
         if !panel.isVisible { panel.orderFrontRegardless() }
     }
 

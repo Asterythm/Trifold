@@ -125,6 +125,23 @@ final class WorkspaceGroups {
         }
     }
 
+    var activeGroupCount: Int {
+        groups.filter { $0.manager.isArranged }.count
+    }
+
+    var isFrontWindowGrouped: Bool {
+        groups.contains { $0.manager.ownsFrontWindow || $0.manager.ownsFallbackGuestFocus }
+    }
+
+    func groupTitle(for id: UUID) -> String? {
+        guard let group = groups.first(where: { $0.id == id }),
+              let live = group.manager.scopedGroup() else { return nil }
+        let names = live.apps.compactMap {
+            $0.localizedName ?? $0.bundleURL?.deletingPathExtension().lastPathComponent
+        }
+        return names.isEmpty ? nil : names.joined(separator: " · ")
+    }
+
     static func taskTargets(processes: [pid_t], membership: [pid_t: [UUID]],
                             focusedGroup: UUID?) -> [SwitchTarget] {
         var seen = Set<SwitchTarget>()

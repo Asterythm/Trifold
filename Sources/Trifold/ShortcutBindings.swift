@@ -73,6 +73,31 @@ struct KeyChord: Equatable {
         // Apple adds Fn on the dedicated navigation and function-key rows.
         return !actual.contains(.maskSecondaryFn) || key >= 96
     }
+
+    static let keyNamesByCode: [Int: String] = {
+        var reverse: [Int: String] = [:]
+        for (name, code) in keys where reverse[code] == nil {
+            reverse[code] = name
+        }
+        return reverse
+    }()
+
+    static func keyName(for code: Int) -> String? {
+        if let name = keyNamesByCode[code] { return name }
+        guard (0...127).contains(code), ![54,55,56,57,58,59,60,61,62,63].contains(code) else { return nil }
+        return "keycode\(code)"
+    }
+
+    static func canonicalString(keyCode: Int, modifiers: NSEvent.ModifierFlags) -> String? {
+        guard let name = keyName(for: keyCode) else { return nil }
+        var parts: [String] = []
+        if modifiers.contains(.control) { parts.append("ctrl") }
+        if modifiers.contains(.option) { parts.append("opt") }
+        if modifiers.contains(.shift) { parts.append("shift") }
+        if modifiers.contains(.command) { parts.append("cmd") }
+        parts.append(name)
+        return parts.joined(separator: "+")
+    }
 }
 
 struct ShortcutBindings {
@@ -130,10 +155,26 @@ struct ShortcutBindings {
         chords[action]?.contains(where: { $0.matches(key, flags) }) == true
     }
     func label(_ action: BindingAction) -> String {
-        let source = values[action.rawValue] ?? "off"
-        guard source != "off" else { return "未绑定" }
-        let glyphs = ["ctrl":"⌃","control":"⌃","opt":"⌥","alt":"⌥","option":"⌥","shift":"⇧","cmd":"⌘","command":"⌘",
-                      "left":"←","right":"→","up":"↑","down":"↓","tab":"Tab","escape":"Esc"]
-        return source.split(separator:"+").map { glyphs[String($0)] ?? $0.uppercased() }.joined()
+        Self.format(values[action.rawValue] ?? "off")
+    }
+    static func format(_ raw: String) -> String {
+        let trimmed = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed != "off" else { return "未绑定" }
+        let glyphs: [String: String] = [
+            "ctrl": "⌃", "control": "⌃", "opt": "⌥", "alt": "⌥", "option": "⌥",
+            "shift": "⇧", "cmd": "⌘", "command": "⌘",
+            "left": "←", "right": "→", "up": "↑", "down": "↓",
+            "tab": "Tab", "escape": "Esc", "return": "↩", "space": "Space",
+            "delete": "⌫", "forwarddelete": "⌦", "home": "↖", "end": "↘",
+            "pageup": "⇞", "pagedown": "⇟", "period": ".", "grave": "`", "comma": ",",
+            "minus": "-", "equal": "=", "slash": "/", "backslash": "\\",
+            "semicolon": ";", "quote": "'", "leftbracket": "[", "rightbracket": "]"
+        ]
+        return trimmed.split(separator: ",").map { alt in
+            alt.split(separator: "+").map { token in
+                let part = token.trimmingCharacters(in: .whitespaces)
+                return glyphs[part] ?? part.uppercased()
+            }.joined()
+        }.joined(separator: " / ")
     }
 }

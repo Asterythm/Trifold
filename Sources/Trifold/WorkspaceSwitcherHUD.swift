@@ -13,9 +13,13 @@ struct SwitcherItem {
     let id: ID
     let app: NSRunningApplication
     var groupIcon: NSImage? = nil
+    var groupTitle: String? = nil
 
     var title: String {
-        if case .task(.group) = id { return "Trifold" }
+        if case .task(.group) = id {
+            if let groupTitle, !groupTitle.isEmpty { return groupTitle }
+            return "Trifold"
+        }
         return app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? "应用"
     }
 }
@@ -86,10 +90,13 @@ private final class SwitcherTile: NSView {
         CATransaction.setDisableActions(true)
         plate.layer?.cornerRadius = 31 * scale
         let contrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+        let hairline = 1 / (window?.backingScaleFactor ?? 1)
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let dark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             let color = dark ? NSColor.white : NSColor.black
-            plate.layer?.backgroundColor = color.withAlphaComponent(contrast ? 0.50 : (dark ? 0.30 : 0.15)).cgColor
+            plate.layer?.backgroundColor = color.withAlphaComponent(contrast ? 0.50 : (dark ? 0.28 : 0.14)).cgColor
+            plate.layer?.borderWidth = hairline
+            plate.layer?.borderColor = color.withAlphaComponent(contrast ? 0.70 : (dark ? 0.28 : 0.18)).cgColor
         }
         CATransaction.commit()
     }
