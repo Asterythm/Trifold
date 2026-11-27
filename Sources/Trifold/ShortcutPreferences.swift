@@ -63,10 +63,10 @@ private final class ShortcutRecorderControl: NSView {
         ])
 
         clearButton.isBordered = false
-        clearButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "停用")
+        clearButton.image = NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: L10n.t("Disable", zh: "停用"))
         clearButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
         clearButton.contentTintColor = .tertiaryLabelColor
-        clearButton.toolTip = "停用此快捷键（设为 off）"
+        clearButton.toolTip = L10n.t("Disable this shortcut (set to off)", zh: "停用此快捷键（设为 off）")
         clearButton.target = self
         clearButton.action = #selector(clearClicked)
         clearButton.translatesAutoresizingMaskIntoConstraints = false
@@ -76,10 +76,10 @@ private final class ShortcutRecorderControl: NSView {
         ])
 
         resetButton.isBordered = false
-        resetButton.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "恢复默认")
+        resetButton.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: L10n.t("Reset to default", zh: "恢复默认"))
         resetButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
         resetButton.contentTintColor = .secondaryLabelColor
-        resetButton.toolTip = "恢复默认（\(ShortcutBindings.format(action.info.initial))）"
+        resetButton.toolTip = L10n.t("Reset to default (\(ShortcutBindings.format(action.info.initial)))", zh: "恢复默认（\(ShortcutBindings.format(action.info.initial))）")
         resetButton.target = self
         resetButton.action = #selector(resetClicked)
         resetButton.translatesAutoresizingMaskIntoConstraints = false
@@ -158,7 +158,10 @@ private final class ShortcutRecorderControl: NSView {
                 return nil
             }
             if self.action.scope == 0 && mods.isEmpty && !KeyChord.functionKeyCodes.contains(code) {
-                self.onInvalidCapture?("「\(self.action.info.label)」需要至少一个修饰键（功能键 F1–F20 除外）")
+                self.onInvalidCapture?(L10n.t(
+                    "\"\(self.action.info.label)\" requires at least one modifier key (except F1–F20)",
+                    zh: "「\(self.action.info.label)」需要至少一个修饰键（功能键 F1–F20 除外）"
+                ))
                 return nil
             }
             if let canonical = KeyChord.canonicalString(keyCode: code, modifiers: mods) {
@@ -203,12 +206,12 @@ private final class ShortcutRecorderControl: NSView {
         effectiveAppearance.performAsCurrentDrawingAppearance {
             let isDark = effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
             if isRecording {
-                setPillTitle("按下快捷键…", color: .controlAccentColor)
+                setPillTitle(L10n.t("Press shortcut…", zh: "按下快捷键…"), color: .controlAccentColor)
                 pillButton.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
                 pillButton.layer?.borderColor = NSColor.controlAccentColor.cgColor
                 pillButton.layer?.borderWidth = 1.5
             } else if isOff {
-                setPillTitle("未绑定", color: .tertiaryLabelColor)
+                setPillTitle(L10n.t("Unbound", zh: "未绑定"), color: .tertiaryLabelColor)
                 pillButton.layer?.backgroundColor = (isDark ? NSColor.white.withAlphaComponent(0.05) : NSColor.black.withAlphaComponent(0.04)).cgColor
                 pillButton.layer?.borderColor = NSColor.separatorColor.withAlphaComponent(0.30).cgColor
                 pillButton.layer?.borderWidth = 1
@@ -246,7 +249,7 @@ private final class MultiKeyInputControl: NSView, NSTextFieldDelegate {
         super.init(frame: .zero)
 
         textField.font = .monospacedSystemFont(ofSize: 12, weight: .regular)
-        textField.placeholderString = "键名或 off"
+        textField.placeholderString = L10n.t("Key name or off", zh: "键名或 off")
         textField.delegate = self
         textField.setAccessibilityLabel(action.info.label)
         textField.translatesAutoresizingMaskIntoConstraints = false
@@ -264,10 +267,10 @@ private final class MultiKeyInputControl: NSView, NSTextFieldDelegate {
         ])
 
         resetButton.isBordered = false
-        resetButton.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: "恢复默认")
+        resetButton.image = NSImage(systemSymbolName: "arrow.uturn.backward.circle", accessibilityDescription: L10n.t("Reset to default", zh: "恢复默认"))
         resetButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
         resetButton.contentTintColor = .secondaryLabelColor
-        resetButton.toolTip = "恢复默认（\(action.info.initial)）"
+        resetButton.toolTip = L10n.t("Reset to default (\(action.info.initial))", zh: "恢复默认（\(action.info.initial)）")
         resetButton.target = self
         resetButton.action = #selector(resetClicked)
         resetButton.translatesAutoresizingMaskIntoConstraints = false
@@ -316,12 +319,16 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
     private var recorders: [BindingAction: ShortcutRecorderControl] = [:]
     private var multiInputs: [BindingAction: MultiKeyInputControl] = [:]
     private var pages: [NSView] = []
-    private let segmented = NSSegmentedControl(labels: ["窗口与切换", "组内切换器", "应用切换器"], trackingMode: .selectOne, target: nil, action: nil)
+    private let segmented = NSSegmentedControl(labels: [
+        L10n.t("Windows & Switching", zh: "窗口与切换"),
+        L10n.t("Group Switcher", zh: "组内切换器"),
+        L10n.t("App Switcher", zh: "应用切换器"),
+    ], trackingMode: .selectOne, target: nil, action: nil)
     private let hintLabel = NSTextField(wrappingLabelWithString: "")
     private let statusIcon = NSImageView()
     private let statusLabel = NSTextField(wrappingLabelWithString: "")
-    private let revertButton = NSButton(title: "撤销更改", target: nil, action: nil)
-    private let saveButton = NSButton(title: "保存", target: nil, action: nil)
+    private let revertButton = NSButton(title: L10n.t("Revert", zh: "撤销更改"), target: nil, action: nil)
+    private let saveButton = NSButton(title: L10n.t("Save", zh: "保存"), target: nil, action: nil)
 
     private var baseline: [String: String] = [:]
     private var draft: [String: String] = [:]
@@ -400,7 +407,7 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "Trifold 快捷键"
+        win.title = L10n.t("Trifold Shortcuts", zh: "Trifold 快捷键")
         win.isReleasedWhenClosed = false
         win.delegate = self
 
@@ -491,7 +498,7 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
         root.addArrangedSubview(footerSep)
         footerSep.widthAnchor.constraint(equalTo: root.widthAnchor).isActive = true
 
-        let resetAll = NSButton(title: "恢复全部默认", target: self, action: #selector(resetFields))
+        let resetAll = NSButton(title: L10n.t("Restore Defaults", zh: "恢复全部默认"), target: self, action: #selector(resetFields))
         resetAll.bezelStyle = .rounded
 
         let spacer = NSView()
@@ -614,7 +621,7 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
         draft[action.rawValue] = value
         updateDirtyButtons()
         if hasUnsavedChanges {
-            setStatus(message: "有未保存的更改，点击「保存」使其立即生效。", kind: .neutral)
+            setStatus(message: L10n.t("Unsaved changes. Click Save to apply.", zh: "有未保存的更改，点击「保存」使其立即生效。"), kind: .neutral)
         } else {
             setStatus(message: "", kind: .neutral)
         }
@@ -644,11 +651,20 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
     private func updateHint(for scope: Int) {
         switch scope {
         case 0:
-            hintLabel.stringValue = "点击右侧按键框后直接按下组合键即可录制；按 Esc 取消，点 × 可停用。"
+            hintLabel.stringValue = L10n.t(
+                "Click a shortcut box and press a key combination to record. Press Esc to cancel, or × to disable.",
+                zh: "点击右侧按键框后直接按下组合键即可录制；按 Esc 取消，点 × 可停用。"
+            )
         case 1:
-            hintLabel.stringValue = "按住组内切换器修饰键时生效。点击按键框即可录制新的退出键。"
+            hintLabel.stringValue = L10n.t(
+                "Active while holding the group switcher modifier. Click to record a new cancel key.",
+                zh: "按住组内切换器修饰键时生效。点击按键框即可录制新的退出键。"
+            )
         default:
-            hintLabel.stringValue = "按住应用切换器修饰键时生效。多个备选键用英文逗号分隔（如 up, down），输入 off 可停用。"
+            hintLabel.stringValue = L10n.t(
+                "Active while holding the app switcher modifier. Separate multiple keys with commas (e.g. up, down), or enter off to disable.",
+                zh: "按住应用切换器修饰键时生效。多个备选键用英文逗号分隔（如 up, down），输入 off 可停用。"
+            )
         }
     }
 
@@ -668,7 +684,7 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
         }
         syncControlsFromDraft()
         updateDirtyButtons()
-        setStatus(message: "已填入默认键位，点击「保存」以应用。", kind: .neutral)
+        setStatus(message: L10n.t("Defaults restored. Click Save to apply.", zh: "已填入默认键位，点击「保存」以应用。"), kind: .neutral)
     }
 
     @objc private func revertFields() {
@@ -676,7 +692,7 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
         draft = baseline
         syncControlsFromDraft()
         updateDirtyButtons()
-        setStatus(message: "已撤销未保存的更改。", kind: .neutral)
+        setStatus(message: L10n.t("Unsaved changes reverted.", zh: "已撤销未保存的更改。"), kind: .neutral)
     }
 
     @objc private func saveFields() {
@@ -695,7 +711,7 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
             draft = updated.values
             syncControlsFromDraft()
             updateDirtyButtons()
-            setStatus(message: "已保存，快捷键已立即生效。", kind: .success)
+            setStatus(message: L10n.t("Saved. Shortcuts are now active.", zh: "已保存，快捷键已立即生效。"), kind: .success)
             onDidSave?(updated)
         } catch {
             setStatus(message: error.localizedDescription, kind: .error)

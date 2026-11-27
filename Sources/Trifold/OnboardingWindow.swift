@@ -100,17 +100,17 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
     private let trustIcon = NSImageView()
     private let trustTitle = NSTextField(labelWithString: "")
     private let trustDetail = NSTextField(wrappingLabelWithString: "")
-    private let openAccessButton = NSButton(title: "打开设置", target: nil, action: nil)
+    private let openAccessButton = NSButton(title: L10n.t("Open Settings", zh: "打开设置"), target: nil, action: nil)
 
     private var toggleBadge: KeycapBadge?
     private var paneBadge: KeycapBadge?
     private var taskBadge: KeycapBadge?
     private var resizeBadge: KeycapBadge?
 
-    private let loginCheckbox = NSButton(checkboxWithTitle: "登录 macOS 时自动启动 Trifold", target: nil, action: nil)
+    private let loginCheckbox = NSButton(checkboxWithTitle: L10n.t("Launch Trifold at Login", zh: "登录 macOS 时自动启动 Trifold"), target: nil, action: nil)
     private let loginNote = NSTextField(labelWithString: "")
-    private let tryNowButton = NSButton(title: "立即并排当前窗口", target: nil, action: nil)
-    private let closeButton = NSButton(title: "完成", target: nil, action: nil)
+    private let tryNowButton = NSButton(title: L10n.t("Arrange Windows Now", zh: "立即并排当前窗口"), target: nil, action: nil)
+    private let closeButton = NSButton(title: L10n.t("Done", zh: "完成"), target: nil, action: nil)
 
     init(
         bindings: @escaping () -> ShortcutBindings,
@@ -152,7 +152,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
             backing: .buffered,
             defer: false
         )
-        win.title = "欢迎使用 Trifold"
+        win.title = L10n.t("Welcome to Trifold", zh: "欢迎使用 Trifold")
         win.titlebarAppearsTransparent = true
         win.titleVisibility = .hidden
         win.isMovableByWindowBackground = true
@@ -195,11 +195,14 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         ])
 
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""
-        let titleLabel = NSTextField(labelWithString: version.isEmpty ? "欢迎使用 Trifold" : "Trifold \(version)")
+        let titleLabel = NSTextField(labelWithString: version.isEmpty ? L10n.t("Welcome to Trifold", zh: "欢迎使用 Trifold") : "Trifold \(version)")
         titleLabel.font = .systemFont(ofSize: 20, weight: .bold)
         titleLabel.textColor = .labelColor
 
-        let subtitleLabel = NSTextField(wrappingLabelWithString: "将 2–3 个常用窗口优雅并排，像单个应用一样切换与调整。")
+        let subtitleLabel = NSTextField(wrappingLabelWithString: L10n.t(
+            "Group 2–3 windows side by side, and switch or resize them like a single app.",
+            zh: "将 2–3 个常用窗口优雅并排，像单个应用一样切换与调整。"
+        ))
         subtitleLabel.font = .systemFont(ofSize: 12.5)
         subtitleLabel.textColor = .secondaryLabelColor
 
@@ -276,7 +279,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
             guideStack.trailingAnchor.constraint(equalTo: guideCard.trailingAnchor, constant: -14),
         ])
 
-        let guideHeader = NSTextField(labelWithString: "核心快捷键")
+        let guideHeader = NSTextField(labelWithString: L10n.t("Core Shortcuts", zh: "核心快捷键"))
         guideHeader.font = .systemFont(ofSize: 12, weight: .semibold)
         guideHeader.textColor = .secondaryLabelColor
         guideStack.addArrangedSubview(guideHeader)
@@ -291,10 +294,18 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         resizeBadge = b4
 
         let rows: [(String, String, String, KeycapBadge)] = [
-            ("rectangle.split.3x1", "创建或解散当前组", "将最近使用的 2–3 个窗口并排", b1),
-            ("arrow.left.arrow.right", "组内切换窗口", "在当前窗口组的各栏间快速轮换", b2),
-            ("square.stack.3d.up", "切换窗口组与应用", "像单个应用一样切回整组窗口", b3),
-            ("slider.horizontal.below.rectangle", "调整栏宽或拖动分界", "鼠标拖拽窗口缝隙，或按住方向键加速", b4),
+            ("rectangle.split.3x1",
+             L10n.t("Group or Dissolve Windows", zh: "创建或解散当前组"),
+             L10n.t("Arrange 2–3 open windows side by side", zh: "将当前桌面 2–3 个窗口并排"), b1),
+            ("arrow.left.arrow.right",
+             L10n.t("Switch Within Group", zh: "组内切换窗口"),
+             L10n.t("Cycle focus between columns in the current group", zh: "在当前窗口组的各栏间快速轮换"), b2),
+            ("square.stack.3d.up",
+             L10n.t("Switch Groups & Apps", zh: "切换窗口组与应用"),
+             L10n.t("Bring an entire group back together like one app", zh: "像单个应用一样切回整组窗口"), b3),
+            ("slider.horizontal.below.rectangle",
+             L10n.t("Resize Columns", zh: "调整栏宽或拖动分界"),
+             L10n.t("Drag the seam with the mouse or hold arrow keys", zh: "鼠标拖拽窗口缝隙，或按住方向键加速"), b4),
         ]
 
         for (index, item) in rows.enumerated() {
@@ -333,7 +344,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
         footer.alignment = .centerY
         footer.spacing = 8
 
-        let customizeButton = NSButton(title: "自定义快捷键…", target: self, action: #selector(openShortcutsClicked))
+        let customizeButton = NSButton(title: L10n.t("Customize Shortcuts…", zh: "自定义快捷键…"), target: self, action: #selector(openShortcutsClicked))
         customizeButton.bezelStyle = .rounded
 
         let spacer = NSView()
@@ -399,22 +410,22 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
     private func refreshTrustState(notifyOnChange: Bool) {
         let trusted = AXIsProcessTrusted()
         if trusted {
-            trustIcon.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "已授权")
+            trustIcon.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: L10n.t("Granted", zh: "已授权"))
             trustIcon.contentTintColor = .systemGreen
-            trustTitle.stringValue = "辅助功能已授权"
-            trustDetail.stringValue = "Trifold 已就绪，随时可在桌面按快捷键分组窗口。"
+            trustTitle.stringValue = L10n.t("Accessibility Granted", zh: "辅助功能已授权")
+            trustDetail.stringValue = L10n.t("Trifold is ready. Press the shortcut anytime to group windows.", zh: "Trifold 已就绪，随时可在桌面按快捷键分组窗口。")
             openAccessButton.isHidden = true
             tryNowButton.isEnabled = true
-            closeButton.title = "完成"
+            closeButton.title = L10n.t("Done", zh: "完成")
             stopPolling()
         } else {
-            trustIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: "需要权限")
+            trustIcon.image = NSImage(systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: L10n.t("Permission required", zh: "需要权限"))
             trustIcon.contentTintColor = .systemOrange
-            trustTitle.stringValue = "需要辅助功能权限"
-            trustDetail.stringValue = "请在「隐私与安全性 → 辅助功能」中打开 Trifold，授权后将自动检测。"
+            trustTitle.stringValue = L10n.t("Accessibility Permission Required", zh: "需要辅助功能权限")
+            trustDetail.stringValue = L10n.t("Enable Trifold in Privacy & Security → Accessibility. Status updates automatically.", zh: "请在「隐私与安全性 → 辅助功能」中打开 Trifold，授权后将自动检测。")
             openAccessButton.isHidden = false
             tryNowButton.isEnabled = false
-            closeButton.title = "稍后再说"
+            closeButton.title = L10n.t("Later", zh: "稍后再说")
         }
         if notifyOnChange && trusted != lastTrusted {
             onTrustChanged(trusted)
@@ -425,7 +436,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
     private func refreshLoginItem() {
         loginCheckbox.state = LoginItemManager.isEnabled ? .on : .off
         if LoginItemManager.requiresApproval {
-            loginNote.stringValue = "需要在「系统设置 → 通用 → 登录项」中允许 Trifold。"
+            loginNote.stringValue = L10n.t("Approve Trifold under System Settings → General → Login Items.", zh: "需要在「系统设置 → 通用 → 登录项」中允许 Trifold。")
             loginNote.textColor = .systemOrange
             loginNote.isHidden = false
         } else {
@@ -464,7 +475,7 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
             }
         } catch {
             loginCheckbox.state = LoginItemManager.isEnabled ? .on : .off
-            loginNote.stringValue = "无法更新开机启动：\(error.localizedDescription)"
+            loginNote.stringValue = L10n.t("Failed to update Launch at Login: \(error.localizedDescription)", zh: "无法更新开机启动：\(error.localizedDescription)")
             loginNote.textColor = .systemRed
             loginNote.isHidden = false
         }

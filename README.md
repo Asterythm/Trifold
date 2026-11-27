@@ -1,6 +1,6 @@
 # Trifold
 
-Trifold is a lightweight macOS menu bar app that groups two or three windows into adjustable, side-by-side columns on the current display and Space. Bring a group back together with the app switcher, or cycle through just its windows. The in-app menu and settings are in Simplified Chinese.
+Trifold is a lightweight macOS menu bar app that groups two or three windows into adjustable, side-by-side columns on the current display and Space. Bring a group back together with the app switcher, or cycle through just its windows. The in-app menu and settings automatically adapt to English and Simplified Chinese based on your macOS system language.
 
 ## Quick Start
 

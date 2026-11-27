@@ -14,7 +14,7 @@ parser.add_argument(
 args = parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
-manager = ["WindowLayout", "AppActivationHistory", "WindowManager"]
+manager = ["L10n", "WindowLayout", "AppActivationHistory", "WindowManager"]
 suites = {
     "AppActivationHistoryChecks": ["AppActivationHistory"],
     "DividerLayoutChecks": ["WindowLayout"],
@@ -22,9 +22,9 @@ suites = {
     "RecentLayoutChecks": manager,
     "WorkspaceGroupChecks": manager + ["WorkspaceGroups"],
     "WorkspaceDividerChecks": ["WindowLayout", "WorkspaceDividers"],
-    "WorkspaceDividerKeyChecks": ["ShortcutBindings", "WindowLayout", "WorkspaceDividerKeys"],
-    "WorkspaceSwitcherChecks": ["ShortcutBindings", "WorkspaceSwitcher"],
-    "ShortcutBindingChecks": ["ShortcutBindings", "ShortcutAPI", "WorkspaceSwitcher", "WindowLayout", "WorkspaceDividerKeys"],
+    "WorkspaceDividerKeyChecks": ["L10n", "ShortcutBindings", "WindowLayout", "WorkspaceDividerKeys"],
+    "WorkspaceSwitcherChecks": ["L10n", "ShortcutBindings", "WorkspaceSwitcher"],
+    "ShortcutBindingChecks": ["L10n", "ShortcutBindings", "ShortcutAPI", "WorkspaceSwitcher", "WindowLayout", "WorkspaceDividerKeys"],
 }
 
 if args.headless:

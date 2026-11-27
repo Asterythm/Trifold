@@ -18,7 +18,7 @@ final class ShortcutAPI {
             do {
                 guard let payload, CFDataGetLength(payload) <= 16384,
                       let args = try JSONSerialization.jsonObject(with: payload as Data) as? [String] else {
-                    throw BindingError("无效的请求")
+                    throw BindingError(L10n.t("Invalid request", zh: "无效的请求"))
                 }
                 reply = ["bindings": try api.handle(args)]
             } catch { reply = ["error": error.localizedDescription] }
@@ -35,17 +35,23 @@ final class ShortcutAPI {
         if args.isEmpty || args == ["list"] { return current.values }
         switch args.first {
         case "set":
-            guard args.count >= 3 && args.count % 2 == 1 else { throw BindingError("用法：trifold shortcuts set 动作 组合键 [动作 组合键 …]") }
+            guard args.count >= 3 && args.count % 2 == 1 else {
+                throw BindingError(L10n.t("Usage: trifold shortcuts set ACTION CHORD [ACTION CHORD ...]", zh: "用法：trifold shortcuts set 动作 组合键 [动作 组合键 …]"))
+            }
             var changes: [String:String] = [:]
             for i in stride(from: 1, to: args.count, by: 2) {
-                guard changes.updateValue(args[i+1], forKey: args[i]) == nil else { throw BindingError("同一个动作出现了两次") }
+                guard changes.updateValue(args[i+1], forKey: args[i]) == nil else {
+                    throw BindingError(L10n.t("Duplicate action in request", zh: "同一个动作出现了两次"))
+                }
             }
             return try apply(changes).values
         case "reset":
             if args.count == 1 { return try apply(ShortcutBindings.defaults.values).values }
-            guard args.count == 2, let action = BindingAction(rawValue: args[1]) else { throw BindingError("用法：trifold shortcuts reset [动作]") }
+            guard args.count == 2, let action = BindingAction(rawValue: args[1]) else {
+                throw BindingError(L10n.t("Usage: trifold shortcuts reset [ACTION]", zh: "用法：trifold shortcuts reset [动作]"))
+            }
             return try apply([action.rawValue: action.info.initial]).values
-        default: throw BindingError("可用操作：list、set、reset")
+        default: throw BindingError(L10n.t("Available commands: list, set, reset", zh: "可用操作：list、set、reset"))
         }
     }
 
@@ -61,14 +67,20 @@ final class ShortcutAPI {
             return 0
         }
         do {
-            guard let remote = CFMessagePortCreateRemote(nil, name as CFString) else { throw BindingError("请先启动支持快捷键设置的 Trifold") }
+            guard let remote = CFMessagePortCreateRemote(nil, name as CFString) else {
+                throw BindingError(L10n.t("Please launch Trifold first", zh: "请先启动支持快捷键设置的 Trifold"))
+            }
             let request = try JSONEncoder().encode(args)
             var reply: Unmanaged<CFData>?
             let status = CFMessagePortSendRequest(remote, 1, request as CFData, 2, 5, CFRunLoopMode.defaultMode.rawValue, &reply)
             guard status == kCFMessagePortSuccess, let data = reply?.takeRetainedValue(),
-                  let result = try JSONSerialization.jsonObject(with: data as Data) as? [String:Any] else { throw BindingError("Trifold 未返回结果（\(status)）") }
+                  let result = try JSONSerialization.jsonObject(with: data as Data) as? [String:Any] else {
+                throw BindingError(L10n.t("Trifold did not respond (\(status))", zh: "Trifold 未返回结果（\(status)）"))
+            }
             if let message = result["error"] as? String { throw BindingError(message) }
-            guard let bindings = result["bindings"] as? [String:String] else { throw BindingError("无效的快捷键响应") }
+            guard let bindings = result["bindings"] as? [String:String] else {
+                throw BindingError(L10n.t("Invalid shortcut response", zh: "无效的快捷键响应"))
+            }
             let resultData = try JSONSerialization.data(withJSONObject: bindings, options: [.prettyPrinted,.sortedKeys])
             print(String(decoding: resultData, as: UTF8.self))
             return 0

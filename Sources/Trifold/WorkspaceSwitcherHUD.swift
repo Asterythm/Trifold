@@ -20,7 +20,7 @@ struct SwitcherItem {
             if let groupTitle, !groupTitle.isEmpty { return groupTitle }
             return "Trifold"
         }
-        return app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? "应用"
+        return app.localizedName ?? app.bundleURL?.deletingPathExtension().lastPathComponent ?? L10n.t("App", zh: "应用")
     }
 }
 
@@ -203,7 +203,7 @@ private final class SwitcherBezel: NSView {
         addSubview(caption)
         setAccessibilityElement(true)
         setAccessibilityRole(.list)
-        setAccessibilityLabel("应用切换器")
+        setAccessibilityLabel(L10n.t("App Switcher", zh: "应用切换器"))
     }
 
     required init?(coder: NSCoder) { nil }
@@ -366,7 +366,7 @@ final class WorkspaceSwitcherHUD: NSObject {
             window.collectionBehavior = [.transient, .ignoresCycle]
             window.level = .modalPanel
             window.animationBehavior = .none
-            window.setAccessibilityTitle("应用切换器")
+            window.setAccessibilityTitle(L10n.t("App Switcher", zh: "应用切换器"))
             let content = SwitcherBezel(frame: CGRect(origin: .zero, size: size))
             window.contentView = content
             bezel = content

@@ -10,7 +10,7 @@ final class WindowManager {
         let frame: CGRect
         let app: NSRunningApplication
 
-        var name: String { app.localizedName ?? "窗口" }
+        var name: String { app.localizedName ?? L10n.t("Window", zh: "窗口") }
     }
 
     private struct Display {
@@ -208,40 +208,63 @@ final class WindowManager {
 
     func toggle(excluding reserved: Set<CGWindowID> = [],
                 joinPair: ((CGWindowID, Set<CGWindowID>) -> String?)? = nil) -> String {
-        guard !changing else { return "正在调整窗口" }
-        guard AXIsProcessTrusted() else { return "请允许辅助功能权限" }
+        guard !changing else { return L10n.t("Adjusting windows…", zh: "正在调整窗口") }
+        guard AXIsProcessTrusted() else { return L10n.t("Accessibility permission required", zh: "请允许辅助功能权限") }
         changing = true
         defer { changing = false }
-        if releaseDisconnectedDisplay() { return "原显示器已断开，已结束上次并排" }
-        if originalDisplay != nil, !originalSpaceIsCurrent() { return "请返回原桌面操作此分组" }
+        if releaseDisconnectedDisplay() { return L10n.t("Previous display disconnected; ended layout", zh: "原显示器已断开，已结束上次并排") }
+        if originalDisplay != nil, !originalSpaceIsCurrent() { return L10n.t("Return to the original desktop to modify this group", zh: "请返回原桌面操作此分组") }
         if !originals.isEmpty {
             guard let display = originalDisplay, activationHistory.focusedDisplayID == display.id else {
-                return "请在原显示器上还原窗口"
+                return L10n.t("Restore windows on their original display", zh: "请在原显示器上还原窗口")
             }
-            guard frontIsOriginal() else { return "请先聚焦要还原的分组窗口" }
+            guard frontIsOriginal() else { return L10n.t("Focus a grouped window first to restore", zh: "请先聚焦要还原的分组窗口") }
             return undo()
         }
+        guard Self.getWindowID != nil else { return L10n.t("Unable to identify desktop windows on this system", zh: "此系统无法识别桌面窗口") }
         activationHistory.refresh()
-        let recentAppIDs = activationHistory.recentAppIDs
-        guard !recentAppIDs.isEmpty, let activeDisplayID = activationHistory.recentDisplayID else {
-            return "当前桌面和显示器上还没有可并排的活跃窗口"
-        }
-        guard Self.getWindowID != nil else { return "此系统无法识别桌面窗口" }
         let displays = currentDisplays()
-        guard activationHistory.focusedDisplayID == activeDisplayID else { return "当前显示器上没有最近活跃的应用窗口" }
-        guard let display = displays.first(where: { $0.id == activeDisplayID }) else {
-            return "最近活跃窗口所在的显示器已断开"
+        let targetDisplay: Display? = {
+            if let focused = activationHistory.focusedDisplayID,
+               let match = displays.first(where: { $0.id == focused }) { return match }
+            if let recent = activationHistory.recentDisplayID,
+               let match = displays.first(where: { $0.id == recent }) { return match }
+            if let primaryTop = NSScreen.screens.first?.frame.maxY {
+                let mouse = NSEvent.mouseLocation
+                let quartzPoint = CGPoint(x: mouse.x, y: primaryTop - mouse.y)
+                if let match = displays.first(where: { $0.frame.contains(quartzPoint) }) { return match }
+            }
+            return displays.first(where: { $0.id == CGMainDisplayID() }) ?? displays.first
+        }()
+        guard let display = targetDisplay else {
+            return L10n.t("No active display available", zh: "未找到可用显示器")
         }
-        guard let space = AppActivationHistory.activeSpace(on: display.id)?.id else { return "无法确认当前桌面" }
-        guard let front = NSWorkspace.shared.frontmostApplication else { return "当前窗口无法用于新分组" }
+        guard let space = AppActivationHistory.activeSpace(on: display.id)?.id else {
+            return L10n.t("Unable to determine current desktop", zh: "无法确认当前桌面")
+        }
         let local = visibleWindows().filter { window in
-            (window.app.processIdentifier == front.processIdentifier || recentAppIDs.contains(AppActivationHistory.appID(window.app))) &&
             Self.inWorkspace(onScreen: true, windowDisplay: owner(of: window, among: displays)?.id,
                              targetDisplay: display.id, windowSpaces: AppActivationHistory.spaceMemberships(of: window.id), activeSpace: space)
         }
-        guard let frontID = readFocusedWindow(front.processIdentifier),
-              let source = local.first(where: { $0.id == frontID && $0.app.processIdentifier == front.processIdentifier }),
-              !reserved.contains(source.id), actuallyFocused(source) else { return "当前窗口无法用于新分组" }
+        let unreserved = local.filter { !reserved.contains($0.id) }
+        guard !unreserved.isEmpty else {
+            return L10n.t("No eligible windows on this desktop", zh: "当前桌面和显示器上还没有可并排的活跃窗口")
+        }
+
+        var source: Window?
+        var usedFocusedSource = false
+        if let front = NSWorkspace.shared.frontmostApplication,
+           let frontID = readFocusedWindow(front.processIdentifier),
+           let focused = unreserved.first(where: { $0.id == frontID && $0.app.processIdentifier == front.processIdentifier }),
+           actuallyFocused(focused) {
+            source = focused
+            usedFocusedSource = true
+        } else {
+            source = unreserved.first
+        }
+        guard let source else { return L10n.t("Current window cannot start a new group", zh: "当前窗口无法用于新分组") }
+
+        let recentAppIDs = activationHistory.recentDisplayID == display.id ? activationHistory.recentAppIDs : []
         let sourceApp = AppActivationHistory.appID(source.app)
         let order = [sourceApp] + recentAppIDs.filter { $0 != sourceApp }
         // Disambiguate the representative before checking reservations. An app's
@@ -253,14 +276,37 @@ final class WindowManager {
         }
         let sourceIDs = Self.availableRepresentatives(order: order, representatives: representatives,
                                                       local: Set(local.map(\.id)), reserved: reserved)
-        let selected = sourceIDs.compactMap { id in local.first(where: { $0.id == id }) }
+        var selected = sourceIDs.compactMap { id in local.first(where: { $0.id == id }) }
+        if selected.count < 2 {
+            // Fall back to visible windows on the current desktop in front-to-back
+            // WindowServer order so grouping works immediately without prior app switching
+            // or after switching Spaces and returning.
+            var seenIDs = Set(selected.map(\.id))
+            var seenApps = Set(selected.map { AppActivationHistory.appID($0.app) })
+            for candidate in unreserved where selected.count < 3 {
+                let appID = AppActivationHistory.appID(candidate.app)
+                guard !seenApps.contains(appID) else { continue }
+                let repID = representativeWindow(of: candidate.app)
+                let chosen = repID.flatMap { id in unreserved.first(where: { $0.id == id }) } ?? candidate
+                guard seenIDs.insert(chosen.id).inserted else { continue }
+                seenApps.insert(appID)
+                selected.append(chosen)
+            }
+            if selected.count < 2 {
+                for candidate in unreserved where selected.count < 2 {
+                    guard seenIDs.insert(candidate.id).inserted else { continue }
+                    selected.append(candidate)
+                }
+            }
+        }
         if selected.count < 2 {
             let recentReserved = Set(representatives.values).intersection(reserved).intersection(local.map(\.id))
-            return joinPair?(source.id, recentReserved) ?? "当前桌面至少需要两个可加入的新窗口"
+            return joinPair?(source.id, recentReserved) ?? L10n.t("Need at least 2 eligible windows on this desktop", zh: "当前桌面至少需要两个可加入的新窗口")
         }
-        guard activationHistory.recentDisplayID == display.id, activationHistory.focusedDisplayID == display.id,
-              activationHistory.recentAppIDs == recentAppIDs, actuallyFocused(source),
-              AppActivationHistory.activeSpace(on: display.id)?.id == space else { return "当前窗口已切换，请再试一次" }
+        guard AppActivationHistory.activeSpace(on: display.id)?.id == space,
+              (!usedFocusedSource || actuallyFocused(source)) else {
+            return L10n.t("Active window changed; please try again", zh: "当前窗口已切换，请再试一次")
+        }
         originalDisplay = display
         originalSpace = space
 
@@ -296,17 +342,17 @@ final class WindowManager {
             let status = finish(indices.map { selected[$0] })
             if indices.count < selected.count, let i = selected.indices.first(where: { !indices.contains($0) }) {
                 fallbackGuest = selected[i]
-                return "三栏最小宽度超过屏宽，" + status
+                return L10n.t("3 columns exceeded screen width; ", zh: "三栏最小宽度超过屏宽，") + status
             }
             return status
         case .pendingRestore:
             observeFocus()
-            if releaseDisconnectedDisplay() { return "原显示器已断开，已结束这次并排" }
-            if !originalSpaceIsCurrent() { return "桌面已切换，请回原桌面还原窗口" }
-            return "部分窗口待还原，请回到原桌面后再按快捷键"
+            if releaseDisconnectedDisplay() { return L10n.t("Previous display disconnected; ended layout", zh: "原显示器已断开，已结束这次并排") }
+            if !originalSpaceIsCurrent() { return L10n.t("Desktop changed; return to original desktop to restore", zh: "桌面已切换，请回原桌面还原窗口") }
+            return L10n.t("Some windows pending restore; return to original desktop and retry", zh: "部分窗口待还原，请回到原桌面后再按快捷键")
         case .unavailable:
             forget()
-            return "当前屏幕放不下这些窗口"
+            return L10n.t("These windows cannot fit on the current screen", zh: "当前屏幕放不下这些窗口")
         }
     }
 
@@ -336,13 +382,13 @@ final class WindowManager {
         }
         if restoreOriginals(raise: false) {
             originals = previous
-            return "三个窗口未能完成排列，已恢复原来的两栏"
+            return L10n.t("Could not fit 3 windows; kept the 2-column layout", zh: "三个窗口未能完成排列，已恢复原来的两栏")
         }
         originals = combined
         ring.removeAll()
         isArranged = false
         observeFocus()
-        return "部分窗口待还原，请回到原桌面后再按快捷键"
+        return L10n.t("Some windows pending restore; return to original desktop and retry", zh: "部分窗口待还原，请回到原桌面后再按快捷键")
     }
 
     private func finish(_ selected: [Window]) -> String {
@@ -351,7 +397,7 @@ final class WindowManager {
         raiseInOriginalOrder()
         observeFocus()
         os_log("Arranged %{public}@", log: log, type: .default, selected.map(\.name).joined(separator: ", "))
-        return "已排为 \(selected.count) 个竖栏"
+        return L10n.t("Arranged \(selected.count) columns", zh: "已排为 \(selected.count) 个竖栏")
     }
 
     private func forget() {
@@ -371,10 +417,10 @@ final class WindowManager {
         ring.removeAll()
         if restoreOriginals(raise: raise) {
             forget()
-            return "已还原 \(count) 个窗口的布局"
+            return L10n.t("Restored \(count) windows", zh: "已还原 \(count) 个窗口的布局")
         }
         observeFocus()
-        return "部分窗口待还原，请回到原桌面、显示窗口后再试"
+        return L10n.t("Some windows pending restore; show them on the original desktop and retry", zh: "部分窗口待还原，请回到原桌面、显示窗口后再试")
     }
 
     var ownsFallbackGuestFocus: Bool {
@@ -782,16 +828,21 @@ final class WindowManager {
             if keyboard {
                 limitedNudge = (index, x > left.maxX, left.maxX, ProcessInfo.processInfo.systemUptime)
             }
-            return "已到窗口的最小宽度"
+            return L10n.t("Reached window minimum width", zh: "已到窗口的最小宽度")
         case let .failed(restored):
             if keyboard && restored {
                 limitedNudge = (index, x > left.maxX, left.maxX, ProcessInfo.processInfo.systemUptime)
             }
-            return restored ? "应用未接受栏宽，已恢复拖动前的位置" : "部分窗口未能恢复，可按排列快捷键还原"
+            return restored
+                ? L10n.t("App rejected width; restored previous divider position", zh: "应用未接受栏宽，已恢复拖动前的位置")
+                : L10n.t("Some windows failed to restore; press toggle shortcut to undo", zh: "部分窗口未能恢复，可按排列快捷键还原")
         case let .moved(edge):
             os_log("Divider %d at %.0f, widths %.0f / %.0f", log: log, type: .default,
                    index, Double(edge), Double(edge - left.minX), Double(right.maxX - edge))
-            return "已调整栏宽 · \(Int((edge - left.minX).rounded())) / \(Int((right.maxX - edge).rounded())) 点"
+            return L10n.t(
+                "Resized columns · \(Int((edge - left.minX).rounded())) / \(Int((right.maxX - edge).rounded())) pt",
+                zh: "已调整栏宽 · \(Int((edge - left.minX).rounded())) / \(Int((right.maxX - edge).rounded())) 点"
+            )
         }
     }
 
@@ -874,10 +925,16 @@ final class WindowManager {
             limitedNudge = nil
             lastGroupedFocus = id
             scheduleMembershipCheck()
-            if !actuallyFocused(pair[0]), !self.focus(pair[0]) { return "窗口已交换，焦点未能恢复" }
-            return "已与\(right ? "右" : "左")侧窗口交换位置"
+            if !actuallyFocused(pair[0]), !self.focus(pair[0]) {
+                return L10n.t("Swapped windows; focus could not be restored", zh: "窗口已交换，焦点未能恢复")
+            }
+            return right
+                ? L10n.t("Swapped with right window", zh: "已与右侧窗口交换位置")
+                : L10n.t("Swapped with left window", zh: "已与左侧窗口交换位置")
         case let .failed(restored):
-            return restored ? "窗口未接受新位置，已恢复原位" : "部分窗口未能恢复，可从菜单栏还原"
+            return restored
+                ? L10n.t("Window rejected new position; restored original layout", zh: "窗口未接受新位置，已恢复原位")
+                : L10n.t("Some windows failed to restore; undo from the menu bar", zh: "部分窗口未能恢复，可从菜单栏还原")
         }
     }
 

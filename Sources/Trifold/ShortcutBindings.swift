@@ -7,27 +7,27 @@ enum BindingAction: String, CaseIterable {
 
     var info: (label: String, initial: String) {
         switch self {
-        case .toggleGroup: return ("创建或解散组", "ctrl+opt+j")
-        case .paneNext: return ("组内下一栏", "opt+tab")
-        case .panePrevious: return ("组内上一栏", "opt+shift+tab")
-        case .taskNext: return ("下一个组或应用", "cmd+tab")
-        case .taskPrevious: return ("上一个组或应用", "cmd+shift+tab")
-        case .resizeLeft: return ("分界向左", "ctrl+opt+left")
-        case .resizeRight: return ("分界向右", "ctrl+opt+right")
-        case .swapLeft: return ("与左栏交换", "ctrl+opt+shift+left")
-        case .swapRight: return ("与右栏交换", "ctrl+opt+shift+right")
-        case .paneCancel: return ("关闭组内切换器", "escape")
-        case .taskClose: return ("关闭选中窗口", "w")
-        case .taskQuit: return ("退出选中应用", "q")
-        case .taskHide: return ("隐藏选中应用", "h")
-        case .taskFirst: return ("选中第一项", "home")
-        case .taskLast: return ("选中最后一项", "end")
-        case .taskExpose: return ("显示应用的窗口", "up, down")
-        case .taskBack: return ("选中前一项", "left, grave")
-        case .taskForward: return ("选中后一项", "right")
-        case .taskAccept: return ("确认选择", "return, space")
-        case .taskCancel: return ("取消选择", "escape, period")
-        case .taskRestore: return ("松手时恢复最小化窗口", "opt")
+        case .toggleGroup: return (L10n.t("Group or Dissolve Windows", zh: "创建或解散组"), "ctrl+opt+j")
+        case .paneNext: return (L10n.t("Next Window in Group", zh: "组内下一栏"), "opt+tab")
+        case .panePrevious: return (L10n.t("Previous Window in Group", zh: "组内上一栏"), "opt+shift+tab")
+        case .taskNext: return (L10n.t("Next Group or App", zh: "下一个组或应用"), "cmd+tab")
+        case .taskPrevious: return (L10n.t("Previous Group or App", zh: "上一个组或应用"), "cmd+shift+tab")
+        case .resizeLeft: return (L10n.t("Move Divider Left", zh: "分界向左"), "ctrl+opt+left")
+        case .resizeRight: return (L10n.t("Move Divider Right", zh: "分界向右"), "ctrl+opt+right")
+        case .swapLeft: return (L10n.t("Swap with Left Column", zh: "与左栏交换"), "ctrl+opt+shift+left")
+        case .swapRight: return (L10n.t("Swap with Right Column", zh: "与右栏交换"), "ctrl+opt+shift+right")
+        case .paneCancel: return (L10n.t("Close Group Switcher", zh: "关闭组内切换器"), "escape")
+        case .taskClose: return (L10n.t("Close Selected Window", zh: "关闭选中窗口"), "w")
+        case .taskQuit: return (L10n.t("Quit Selected App", zh: "退出选中应用"), "q")
+        case .taskHide: return (L10n.t("Hide Selected App", zh: "隐藏选中应用"), "h")
+        case .taskFirst: return (L10n.t("Select First Item", zh: "选中第一项"), "home")
+        case .taskLast: return (L10n.t("Select Last Item", zh: "选中最后一项"), "end")
+        case .taskExpose: return (L10n.t("Show App Windows", zh: "显示应用的窗口"), "up, down")
+        case .taskBack: return (L10n.t("Select Previous Item", zh: "选中前一项"), "left, grave")
+        case .taskForward: return (L10n.t("Select Next Item", zh: "选中后一项"), "right")
+        case .taskAccept: return (L10n.t("Confirm Selection", zh: "确认选择"), "return, space")
+        case .taskCancel: return (L10n.t("Cancel Selection", zh: "取消选择"), "escape, period")
+        case .taskRestore: return (L10n.t("Restore Minimized on Release", zh: "松手时恢复最小化窗口"), "opt")
         }
     }
     var scope: Int {
@@ -140,20 +140,26 @@ struct ShortcutBindings {
     }
 
     init(_ overrides: [String:String]) throws {
-        guard overrides.keys.allSatisfy({ BindingAction(rawValue: $0) != nil }) else { throw BindingError("存在未知的快捷键动作") }
+        guard overrides.keys.allSatisfy({ BindingAction(rawValue: $0) != nil }) else {
+            throw BindingError(L10n.t("Unknown shortcut action", zh: "存在未知的快捷键动作"))
+        }
         for action in BindingAction.allCases {
             let raw = (overrides[action.rawValue] ?? action.info.initial).lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
             values[action.rawValue] = raw
             if raw == "off" { continue }
             let alternatives = raw.components(separatedBy: ",")
-            guard action.scope != 0 && action != .taskRestore || alternatives.count == 1 else { throw BindingError("「\(action.info.label)」只接受一个组合键") }
+            guard action.scope != 0 && action != .taskRestore || alternatives.count == 1 else {
+                throw BindingError(L10n.t("\"\(action.info.label)\" only accepts a single key combination", zh: "「\(action.info.label)」只接受一个组合键"))
+            }
             for alternative in alternatives {
                 var parts = alternative.components(separatedBy: "+").map { $0.trimmingCharacters(in: .whitespaces) }
                 let name = action == .taskRestore ? nil : parts.popLast()
                 var flags = CGEventFlags()
                 for part in parts {
                     let alias = ["control":"ctrl","option":"opt","alt":"opt","command":"cmd"][part] ?? part
-                    guard let flag = KeyChord.modifiers.first(where: { $0.0 == alias })?.1, !flags.contains(flag) else { throw BindingError("无效的修饰键「\(part)」") }
+                    guard let flag = KeyChord.modifiers.first(where: { $0.0 == alias })?.1, !flags.contains(flag) else {
+                        throw BindingError(L10n.t("Invalid modifier \"\(part)\"", zh: "无效的修饰键「\(part)」"))
+                    }
                     flags.insert(flag)
                 }
                 guard let name else { restoreFlags = flags; continue }
@@ -161,13 +167,15 @@ struct ShortcutBindings {
                 if let known = KeyChord.keys[name] { code = known }
                 else if name.hasPrefix("keycode"), let n = Int(name.dropFirst(7)), (0...127).contains(n),
                         ![54,55,56,57,58,59,60,61,62,63].contains(n) { code = n }
-                else { throw BindingError("不认识「\(name)」；请用键名或 keycode 加数字") }
+                else {
+                    throw BindingError(L10n.t("Unknown key \"\(name)\"; use a key name or keycode number", zh: "不认识「\(name)」；请用键名或 keycode 加数字"))
+                }
                 if action.scope == 0 && flags.isEmpty && !KeyChord.functionKeyCodes.contains(code) {
-                    throw BindingError("「\(action.info.label)」需要至少一个修饰键（功能键 F1–F20 除外）")
+                    throw BindingError(L10n.t("\"\(action.info.label)\" requires at least one modifier key (except F1–F20)", zh: "「\(action.info.label)」需要至少一个修饰键（功能键 F1–F20 除外）"))
                 }
                 let chord = KeyChord(key: code, flags: flags)
                 if let prior = chords.first(where: { $0.key.scope == action.scope && $0.value.contains(chord) }) {
-                    throw BindingError("「\(action.info.label)」与「\(prior.key.info.label)」键位重复")
+                    throw BindingError(L10n.t("\"\(action.info.label)\" conflicts with \"\(prior.key.info.label)\"", zh: "「\(action.info.label)」与「\(prior.key.info.label)」键位重复"))
                 }
                 chords[action,default:[]].append(chord)
             }
@@ -176,10 +184,12 @@ struct ShortcutBindings {
             guard let opener = first(open) else { continue }
             for action in BindingAction.allCases where action.scope == scope {
                 for chord in chords[action] ?? [] {
-                    if !chord.flags.intersection(opener.hold).isEmpty { throw BindingError("「\(action.info.label)」中无需重复切换器按住的修饰键") }
+                    if !chord.flags.intersection(opener.hold).isEmpty {
+                        throw BindingError(L10n.t("\"\(action.info.label)\" does not need the switcher's held modifier", zh: "「\(action.info.label)」中无需重复切换器按住的修饰键"))
+                    }
                     let expanded = KeyChord(key: chord.key, flags: chord.flags.union(opener.hold))
                     if let conflict = [BindingAction.toggleGroup,.paneNext,.panePrevious,.taskNext,.taskPrevious,.swapLeft,.swapRight,.resizeLeft,.resizeRight].first(where: { first($0) == expanded }) {
-                        throw BindingError("切换器中的「\(action.info.label)」与「\(conflict.info.label)」键位重复")
+                        throw BindingError(L10n.t("\"\(action.info.label)\" in switcher conflicts with \"\(conflict.info.label)\"", zh: "切换器中的「\(action.info.label)」与「\(conflict.info.label)」键位重复"))
                     }
                 }
             }
@@ -195,7 +205,7 @@ struct ShortcutBindings {
     }
     static func format(_ raw: String) -> String {
         let trimmed = raw.lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, trimmed != "off" else { return "未绑定" }
+        guard !trimmed.isEmpty, trimmed != "off" else { return L10n.t("Unbound", zh: "未绑定") }
         let glyphs: [String: String] = [
             "ctrl": "⌃", "control": "⌃", "opt": "⌥", "alt": "⌥", "option": "⌥",
             "shift": "⇧", "cmd": "⌘", "command": "⌘",
