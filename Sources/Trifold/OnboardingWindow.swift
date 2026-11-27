@@ -482,8 +482,9 @@ final class OnboardingWindow: NSObject, NSWindowDelegate {
     @objc private func tryNowClicked() {
         Self.markCompleted()
         window?.close()
+        NSApp.hide(nil)
         // Allow the previously active desktop window to regain focus before grouping.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
             self?.onTryNow()
         }
     }

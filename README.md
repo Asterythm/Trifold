@@ -19,6 +19,11 @@ On any Mac (Apple Silicon or Intel) with Xcode Command Line Tools installed:
 
 This builds `Trifold.app` for your Mac's architecture, installs it to `/Applications/Trifold.app`, and launches it right away.
 
+> **Note on Accessibility after rebuilding**: Ad-hoc signing (`SIGN_IDENTITY=-`) generates a new code signature on every build, so macOS Privacy & Security (TCC) treats the rebuilt app as a new binary even if Trifold still appears toggled on. After reinstalling an ad-hoc build, remove Trifold from **System Settings → Privacy & Security → Accessibility** (`-`) and add it again (`+`), or build with a stable self-signed or Developer ID certificate:
+> ```sh
+> SIGN_IDENTITY="Your Signing Certificate" ./scripts/install.sh
+> ```
+
 ## Default Shortcuts
 
 | Default shortcut | Action |
@@ -53,6 +58,6 @@ python3 scripts/test.py
 ./scripts/package.sh
 ```
 
-The disk image is written to `dist/` (override the architecture with `ARCH=x86_64 ./scripts/package.sh` if needed).
+The disk image is written to `dist/` (set `ARCH=x86_64` or `ARCH=universal` to build Intel or Universal binaries).
 
-The activation-history check uses running app identities as fixtures. Run the checks in a signed-in macOS desktop session with at least three regular apps and one accessory app running.
+The activation-history check uses running app identities as fixtures. Run the full suite in a signed-in macOS desktop session with at least three regular apps and one accessory app running, or pass `--headless` to skip it in CI.

@@ -35,6 +35,8 @@ private final class ShortcutRecorderControl: NSView {
     private(set) var isRecording = false
 
     var onBeginRecording: ((ShortcutRecorderControl) -> Void)?
+    var onEndRecording: ((ShortcutRecorderControl) -> Void)?
+    var onInvalidCapture: ((String) -> Void)?
     var onChange: ((BindingAction, String) -> Void)?
 
     var rawValue: String = "" {
@@ -155,6 +157,10 @@ private final class ShortcutRecorderControl: NSView {
                 self.stopRecording()
                 return nil
             }
+            if self.action.scope == 0 && mods.isEmpty && !KeyChord.functionKeyCodes.contains(code) {
+                self.onInvalidCapture?("「\(self.action.info.label)」需要至少一个修饰键（功能键 F1–F20 除外）")
+                return nil
+            }
             if let canonical = KeyChord.canonicalString(keyCode: code, modifiers: mods) {
                 self.rawValue = canonical
                 self.stopRecording()
@@ -172,6 +178,7 @@ private final class ShortcutRecorderControl: NSView {
             self.monitor = nil
         }
         updateAppearance()
+        onEndRecording?(self)
     }
 
     private func setPillTitle(_ title: String, color: NSColor) {
@@ -318,8 +325,10 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
 
     private var baseline: [String: String] = [:]
     private var draft: [String: String] = [:]
+    private var isRecordingActive = false
     private let apply: ([String: String]) throws -> ShortcutBindings
     var onDidSave: ((ShortcutBindings) -> Void)?
+    var onRecordingStateChanged: ((Bool) -> Void)?
 
     init(apply: @escaping ([String: String]) throws -> ShortcutBindings) {
         self.apply = apply
@@ -337,6 +346,26 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
         }
         NSApp.activate(ignoringOtherApps: true)
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    func syncExternal(_ settings: ShortcutBindings) {
+        guard window?.isVisible == true else { return }
+        let updated = settings.values
+        for action in BindingAction.allCases {
+            let key = action.rawValue
+            let draftNorm = Self.normalize(draft[key])
+            let baseNorm = Self.normalize(baseline[key])
+            if draftNorm == baseNorm {
+                draft[key] = updated[key]
+            }
+        }
+        baseline = updated
+        syncControlsFromDraft()
+        updateDirtyButtons()
+    }
+
+    private static func normalize(_ value: String?) -> String {
+        (value ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private enum StatusKind { case neutral, success, error }
@@ -526,7 +555,15 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
             if scope == 0 || scope == 1 {
                 let recorder = ShortcutRecorderControl(action: action)
                 recorder.onBeginRecording = { [weak self] active in
-                    self?.stopAllRecordings(except: active)
+                    guard let self else { return }
+                    self.stopAllRecordings(except: active)
+                    self.setRecordingActive(true)
+                }
+                recorder.onEndRecording = { [weak self] _ in
+                    self?.refreshRecordingState()
+                }
+                recorder.onInvalidCapture = { [weak self] message in
+                    self?.setStatus(message: message, kind: .error)
                 }
                 recorder.onChange = { [weak self] changedAction, newValue in
                     self?.handleDraftChange(action: changedAction, value: newValue)
@@ -553,9 +590,23 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
         return card
     }
 
+    private func setRecordingActive(_ active: Bool) {
+        guard isRecordingActive != active else { return }
+        isRecordingActive = active
+        onRecordingStateChanged?(active)
+    }
+
+    private func refreshRecordingState() {
+        let anyActive = recorders.values.contains { $0.isRecording }
+        setRecordingActive(anyActive)
+    }
+
     private func stopAllRecordings(except active: ShortcutRecorderControl? = nil) {
         for recorder in recorders.values where recorder !== active {
             recorder.stopRecording()
+        }
+        if active == nil {
+            setRecordingActive(false)
         }
     }
 
@@ -571,9 +622,7 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
 
     private var hasUnsavedChanges: Bool {
         BindingAction.allCases.contains { action in
-            let current = (draft[action.rawValue] ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            let saved = (baseline[action.rawValue] ?? "").lowercased().trimmingCharacters(in: .whitespacesAndNewlines)
-            return current != saved
+            Self.normalize(draft[action.rawValue]) != Self.normalize(baseline[action.rawValue])
         }
     }
 
@@ -634,9 +683,10 @@ final class ShortcutPreferences: NSObject, NSWindowDelegate {
         stopAllRecordings()
         window?.makeFirstResponder(nil)
         let changes = BindingAction.allCases.reduce(into: [String: String]()) { edits, action in
-            let value = draft[action.rawValue] ?? ""
-            if value != baseline[action.rawValue] {
-                edits[action.rawValue] = value
+            let current = Self.normalize(draft[action.rawValue])
+            let saved = Self.normalize(baseline[action.rawValue])
+            if current != saved {
+                edits[action.rawValue] = current
             }
         }
         do {

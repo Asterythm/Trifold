@@ -53,6 +53,8 @@ struct KeyChord: Equatable {
         ("ctrl", .maskControl, controlKey), ("opt", .maskAlternate, optionKey),
         ("shift", .maskShift, shiftKey), ("cmd", .maskCommand, cmdKey)
     ]
+    static let functionKeyCodes: Set<Int> = [122,120,99,118,96,97,98,100,101,109,103,111,105,107,113,106,64,79,80,90]
+
     static let keys: [String: Int] = {
         let names = Array("abcdefghijklmnopqrstuvwxyz0123456789").map(String.init)
         let codes = [0,11,8,2,14,3,5,4,34,38,40,37,46,45,31,35,12,15,1,17,32,9,13,7,16,6,29,18,19,20,21,23,22,26,28,25]
@@ -106,6 +108,37 @@ struct ShortcutBindings {
     private var chords: [BindingAction:[KeyChord]] = [:]
     private(set) var restoreFlags: CGEventFlags = []
 
+    /// Tolerantly loads persisted overrides from UserDefaults: drops unknown
+    /// keys and any invalid or conflicting entries without disabling the app.
+    static func loadPersisted(_ saved: [String: String]) -> (bindings: ShortcutBindings, dropped: [String]) {
+        var accepted: [String: String] = [:]
+        var dropped: [String] = []
+        for (key, value) in saved {
+            if BindingAction(rawValue: key) != nil {
+                accepted[key] = value
+            } else {
+                dropped.append(key)
+            }
+        }
+        if let parsed = try? ShortcutBindings(accepted) {
+            return (parsed, dropped)
+        }
+        // Apply overrides one by one in deterministic order so a single bad
+        // entry never invalidates valid user customizations or the main hotkey.
+        var valid: [String: String] = [:]
+        for action in BindingAction.allCases {
+            guard let value = accepted[action.rawValue] else { continue }
+            var candidate = valid
+            candidate[action.rawValue] = value
+            if (try? ShortcutBindings(candidate)) != nil {
+                valid = candidate
+            } else {
+                dropped.append(action.rawValue)
+            }
+        }
+        return ((try? ShortcutBindings(valid)) ?? .defaults, dropped)
+    }
+
     init(_ overrides: [String:String]) throws {
         guard overrides.keys.allSatisfy({ BindingAction(rawValue: $0) != nil }) else { throw BindingError("存在未知的快捷键动作") }
         for action in BindingAction.allCases {
@@ -129,6 +162,9 @@ struct ShortcutBindings {
                 else if name.hasPrefix("keycode"), let n = Int(name.dropFirst(7)), (0...127).contains(n),
                         ![54,55,56,57,58,59,60,61,62,63].contains(n) { code = n }
                 else { throw BindingError("不认识「\(name)」；请用键名或 keycode 加数字") }
+                if action.scope == 0 && flags.isEmpty && !KeyChord.functionKeyCodes.contains(code) {
+                    throw BindingError("「\(action.info.label)」需要至少一个修饰键（功能键 F1–F20 除外）")
+                }
                 let chord = KeyChord(key: code, flags: flags)
                 if let prior = chords.first(where: { $0.key.scope == action.scope && $0.value.contains(chord) }) {
                     throw BindingError("「\(action.info.label)」与「\(prior.key.info.label)」键位重复")

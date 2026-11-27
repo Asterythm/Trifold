@@ -1,8 +1,17 @@
 #!/usr/bin/env python3
 """Run native checks using the production Swift sources."""
+import argparse
 from pathlib import Path
 import subprocess
 import tempfile
+
+parser = argparse.ArgumentParser(description="Run Trifold native Swift checks.")
+parser.add_argument(
+    "--headless",
+    action="store_true",
+    help="Skip GUI-session-dependent checks (AppActivationHistoryChecks) for headless CI.",
+)
+args = parser.parse_args()
 
 root = Path(__file__).resolve().parents[1]
 manager = ["WindowLayout", "AppActivationHistory", "WindowManager"]
@@ -17,6 +26,9 @@ suites = {
     "WorkspaceSwitcherChecks": ["ShortcutBindings", "WorkspaceSwitcher"],
     "ShortcutBindingChecks": ["ShortcutBindings", "ShortcutAPI", "WorkspaceSwitcher", "WindowLayout", "WorkspaceDividerKeys"],
 }
+
+if args.headless:
+    suites.pop("AppActivationHistoryChecks", None)
 
 with tempfile.TemporaryDirectory(prefix="trifold-checks-") as temporary:
     stage = Path(temporary)

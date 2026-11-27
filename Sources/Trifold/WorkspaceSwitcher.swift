@@ -292,7 +292,9 @@ final class WorkspaceSwitcher {
         }
         if mode != .idle && !flags.contains(paneHold) { dismiss() }
         if type == .keyUp {
-            return ownedKeys.remove(key) != nil || paneKeysDown.remove(key) != nil
+            let removedOwned = ownedKeys.remove(key) != nil
+            let removedPane = paneKeysDown.remove(key) != nil
+            return removedOwned || removedPane
         }
         guard type == .keyDown, let tap else { return false }
         let repeatKey = event.getIntegerValueField(.keyboardEventAutorepeat) != 0

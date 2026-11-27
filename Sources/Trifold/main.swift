@@ -69,9 +69,14 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
     private var bindings = ShortcutBindings.defaults
     private var shortcutLabel: String { bindings.label(.toggleGroup) }
     private var shortcutAPI: ShortcutAPI?
+    private var isSuspendedForRecording = false
+    private var accessibilityObserver: NSObjectProtocol?
     private lazy var preferences: ShortcutPreferences = {
         let controller = ShortcutPreferences { [unowned self] changes in try self.applyBindings(changes) }
         controller.onDidSave = { [weak self] _ in self?.onboarding.refreshShortcuts() }
+        controller.onRecordingStateChanged = { [weak self] recording in
+            self?.setShortcutsSuspendedForRecording(recording)
+        }
         return controller
     }()
     private lazy var onboarding = OnboardingWindow(
@@ -91,6 +96,30 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func ownsToggle(_ id: UInt32) -> Bool { hotKey != nil && id == toggleID }
 
+    private func setShortcutsSuspendedForRecording(_ suspended: Bool) {
+        guard isSuspendedForRecording != suspended else { return }
+        isSuspendedForRecording = suspended
+        if suspended {
+            if let hotKey {
+                UnregisterEventHotKey(hotKey)
+                self.hotKey = nil
+            }
+            dividerKeys.stop()
+            switcher.stop()
+        } else {
+            do {
+                try registerToggle(bindings.first(.toggleGroup))
+            } catch {
+                showStatus(error.localizedDescription)
+            }
+            if windows.isArranged {
+                _ = switcher.start()
+                refreshPaneHotKeys()
+                _ = dividerKeys.start()
+            }
+        }
+    }
+
     private func registerToggle(_ chord: KeyChord?) throws {
         var replacement: EventHotKeyRef?
         let id = toggleID &+ 1
@@ -106,16 +135,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     private func applyBindings(_ edits: [String:String]) throws -> ShortcutBindings {
         let updated = try ShortcutBindings(bindings.values.merging(edits) { _, new in new })
-        guard updated.values != bindings.values || (hotKey == nil && updated.first(.toggleGroup) != nil) else { return bindings }
+        guard updated.values != bindings.values || (!isSuspendedForRecording && hotKey == nil && updated.first(.toggleGroup) != nil) else { return bindings }
         switcher.configure(updated)
-        do {
-            if updated.first(.toggleGroup) != bindings.first(.toggleGroup) || hotKey == nil {
-                try registerToggle(updated.first(.toggleGroup))
+        if !isSuspendedForRecording {
+            do {
+                if updated.first(.toggleGroup) != bindings.first(.toggleGroup) || hotKey == nil {
+                    try registerToggle(updated.first(.toggleGroup))
+                }
+            } catch {
+                switcher.configure(bindings)
+                refreshPaneHotKeys()
+                throw error
             }
-        } catch {
-            switcher.configure(bindings)
-            refreshPaneHotKeys()
-            throw error
         }
         dividerKeys.configure(updated)
         bindings = updated
@@ -123,6 +154,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
         refreshShortcutLabels()
         refreshPaneHotKeys()
         onboarding.refreshShortcuts()
+        preferences.syncExternal(updated)
         return updated
     }
 
@@ -398,16 +430,36 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
                                   eventKind: UInt32(kEventHotKeyReleased))
         let target = GetApplicationEventTarget()
         let result = InstallEventHandler(target, shortcutReleased, 1, &event, nil, &handler)
+        let saved = UserDefaults.standard.dictionary(forKey: Self.bindingsKey) as? [String:String] ?? [:]
+        let loaded = ShortcutBindings.loadPersisted(saved)
+        bindings = loaded.bindings
+        if !loaded.dropped.isEmpty {
+            UserDefaults.standard.set(bindings.values.filter { ShortcutBindings.defaults.values[$0.key] != $0.value }, forKey: Self.bindingsKey)
+            os_log("Dropped invalid saved shortcuts: %{public}@", log: log, type: .default, loaded.dropped.joined(separator: ", "))
+        }
+        switcher.configure(bindings)
+        dividerKeys.configure(bindings)
         do {
-            bindings = try ShortcutBindings(UserDefaults.standard.dictionary(forKey: Self.bindingsKey) as? [String:String] ?? [:])
-            switcher.configure(bindings)
-            dividerKeys.configure(bindings)
             guard result == noErr else { throw BindingError("无法安装建组快捷键（\(result)）") }
             try registerToggle(bindings.first(.toggleGroup))
         } catch { lastAction.title = error.localizedDescription }
         refreshShortcutLabels()
         shortcutAPI = ShortcutAPI { [unowned self] args in
             try ShortcutAPI.dispatch(args, current: self.bindings, apply: self.applyBindings)
+        }
+        accessibilityObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.accessibility.api"),
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            // macOS posts the notification slightly before AXIsProcessTrusted() flips.
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                guard let self else { return }
+                self.refreshStatusBarAppearance()
+                if AXIsProcessTrusted() && self.lastAction.title == "等待辅助功能权限" {
+                    self.showStatus("已就绪 · 按 \(self.shortcutLabel) 分组窗口")
+                }
+            }
         }
         os_log("Shortcuts API: %{public}d, accessibility: %{public}d", log: log, type: .default,
                Int32(shortcutAPI?.available == true ? 1 : 0), Int32(AXIsProcessTrusted() ? 1 : 0))
@@ -494,17 +546,16 @@ private final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         DispatchQueue.main.async { [weak self] in
-            guard let self else { return }
-            if !AXIsProcessTrusted() {
-                self.onboarding.show()
-            } else {
-                self.toggleWindows()
-            }
+            self?.onboarding.show()
         }
         return true
     }
 
     func applicationWillTerminate(_ notification: Notification) {
+        if let accessibilityObserver {
+            DistributedNotificationCenter.default().removeObserver(accessibilityObserver)
+            self.accessibilityObserver = nil
+        }
         dividerKeys.stop()
         dividers.stop()
         switcher.stop()

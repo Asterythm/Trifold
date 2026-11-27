@@ -31,10 +31,25 @@ private func testCustomBindings() throws {
         precondition(current.values == all)
     }
     for args in [["list","extra"], ["set","swapLeft","ctrl+opt+right"], ["set","missing","opt+s"],
-                 ["set","swapLeft","ctrl+ctrl+h"], ["set","swapLeft","bad"], ["set","swapLeft","opt+h","swapRight","opt+h"]] {
+                 ["set","swapLeft","ctrl+ctrl+h"], ["set","swapLeft","bad"], ["set","swapLeft","opt+h","swapRight","opt+h"],
+                 ["set","toggleGroup","a"], ["set","swapLeft","space"]] {
         do { _ = try request(args); fatalError("Accepted invalid request") } catch is BindingError { }
         precondition(current.values == all)
     }
+    _ = try request(["set","toggleGroup","f1"])
+    precondition(current.first(.toggleGroup)?.key == KeyChord.keys["f1"])
+    _ = try request(["reset","toggleGroup"])
+    precondition(current.values == all)
+
+    let recovered = ShortcutBindings.loadPersisted([
+        "legacyRemovedAction": "ctrl+opt+x",
+        "swapLeft": "a",
+        "swapRight": "ctrl+opt+l",
+    ])
+    precondition(recovered.bindings.values["swapRight"] == "ctrl+opt+l")
+    precondition(recovered.bindings.values["swapLeft"] == BindingAction.swapLeft.info.initial)
+    precondition(Set(recovered.dropped) == ["legacyRemovedAction", "swapLeft"])
+
     _ = try request(["set","paneNext","ctrl+j","panePrevious","ctrl+k","taskNext","opt+x","taskPrevious","opt+y",
                      "taskClose","a","taskRestore","shift","paneCancel","z","resizeLeft","ctrl+h","swapRight","ctrl+l"])
     let source = CFMachPortCreate(nil, { _,_,_,_ in }, nil, nil)!

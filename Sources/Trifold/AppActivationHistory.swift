@@ -104,6 +104,7 @@ final class AppActivationHistory: NSObject {
         }
         let center = NSWorkspace.shared.notificationCenter
         center.addObserver(self, selector: #selector(activated(_:)), name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        center.addObserver(self, selector: #selector(terminated(_:)), name: NSWorkspace.didTerminateApplicationNotification, object: nil)
         center.addObserver(self, selector: #selector(spaceChanged(_:)), name: NSWorkspace.activeSpaceDidChangeNotification, object: nil)
         refresh()
     }
@@ -123,6 +124,11 @@ final class AppActivationHistory: NSObject {
         let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication
         guard app?.activationPolicy != .accessory, app?.activationPolicy != .prohibited else { return }
         sampleActivation(expected: app?.processIdentifier)
+    }
+
+    @objc private func terminated(_ notification: Notification) {
+        guard let app = notification.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication else { return }
+        activeProcesses.removeAll { $0 == app.processIdentifier }
     }
 
     @objc private func spaceChanged(_ notification: Notification) {

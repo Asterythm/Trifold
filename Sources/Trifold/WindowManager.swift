@@ -585,7 +585,9 @@ final class WindowManager {
             guard let context else { return }
             let owner = Unmanaged<WindowManager>.fromOpaque(context).takeUnretainedValue()
             if notification as String == kAXUIElementDestroyedNotification {
-                owner.removeClosed { CFEqual($0.element, element) }
+                DispatchQueue.main.async { [weak owner] in
+                    owner?.removeClosed { CFEqual($0.element, element) }
+                }
                 return
             }
             if notification as String == kAXFocusedWindowChangedNotification {
@@ -814,7 +816,6 @@ final class WindowManager {
     /// hotkey. Activation notifications and window stacking can both lag it.
     static func keyboardFocus() -> KeyboardFocus? {
         let system = AXUIElementCreateSystemWide()
-        AXUIElementSetMessagingTimeout(system, 0.10)
         var value: CFTypeRef?
         guard let getWindowID, AXUIElementCopyAttributeValue(system, kAXFocusedApplicationAttribute as CFString, &value) == .success,
               let appValue = value, CFGetTypeID(appValue) == AXUIElementGetTypeID() else { return nil }

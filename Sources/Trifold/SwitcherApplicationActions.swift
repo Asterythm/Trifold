@@ -23,13 +23,17 @@ enum SwitcherApplicationActions {
         // or open a save sheet. Never dispatch a session-wide keyboard shortcut.
         if let bar = element(attribute(root, kAXMenuBarAttribute)),
            let menus = attribute(bar, kAXChildrenAttribute) as? [AXUIElement] {
-            for menu in menus {
+            var commandWDisabled = false
+            for menu in menus where !commandWDisabled {
                 guard let submenu = (attribute(menu, kAXChildrenAttribute) as? [AXUIElement])?.first,
                       let items = attribute(submenu, kAXChildrenAttribute) as? [AXUIElement] else { continue }
                 for item in items where (attribute(item, kAXMenuItemCmdCharAttribute) as? String)?.lowercased() == "w" &&
                         (attribute(item, kAXMenuItemCmdModifiersAttribute) as? NSNumber)?.intValue == 0 {
-                    guard attribute(item, kAXEnabledAttribute) as? Bool == true else { return false }
-                    return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+                    if attribute(item, kAXEnabledAttribute) as? Bool == true {
+                        return AXUIElementPerformAction(item, kAXPressAction as CFString) == .success
+                    }
+                    commandWDisabled = true
+                    break
                 }
             }
         }
