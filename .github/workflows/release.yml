@@ -1,0 +1,54 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run headless Swift checks
+        run: python3 scripts/test.py --headless
+
+      - name: Build release DMG
+        id: package
+        run: |
+          dmg=$(./scripts/package.sh)
+          name=$(basename "$dmg")
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' Resources/Info.plist)
+          sha256=$(shasum -a 256 "$dmg" | awk '{print $1}')
+          echo "dmg=$dmg" >> "$GITHUB_OUTPUT"
+          echo "name=$name" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          VERSION: ${{ steps.package.outputs.version }}
+          DMG_PATH: ${{ steps.package.outputs.dmg }}
+          DMG_NAME: ${{ steps.package.outputs.name }}
+          SHA256: ${{ steps.package.outputs.sha256 }}
+        run: |
+          cat <<EOF > release-notes.md
+          Group two or three macOS windows on the current display and Space. This release adds a first-launch onboarding window with live Accessibility detection, one-click Launch at Login, an interactive press-to-record Shortcut Settings window, dynamic menu bar status and shortcut reference, group member titles in the switcher HUD, and stability improvements.
+
+          **Install** on an Apple Silicon Mac running macOS 13 or later. Open \`${DMG_NAME}\`, drag Trifold into Applications, and follow the onboarding prompt to grant Accessibility access. The app uses an ad-hoc signature and has not been notarized by Apple.
+
+          **SHA-256** for the disk image
+
+          \`\`\`text
+          ${SHA256}  ${DMG_NAME}
+          \`\`\`
+          EOF
+          gh release create "$TAG" "$DMG_PATH" \
+            --title "Trifold ${VERSION}" \
+            --notes-file release-notes.md
