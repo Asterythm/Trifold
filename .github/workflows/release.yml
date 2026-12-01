@@ -39,7 +39,7 @@ jobs:
           SHA256: ${{ steps.package.outputs.sha256 }}
         run: |
           cat <<EOF > release-notes.md
-          Group two or three macOS windows on the current display and Space. This release adds automatic English and Simplified Chinese localization matching your macOS system language, improves window discovery so open windows can be grouped immediately without prior app switching or after returning from another desktop, and includes onboarding, Launch at Login, and interactive Shortcut Settings.
+          Group two or three macOS windows on the current display and Space. This release fixes false "Need at least 2 eligible windows on this desktop" errors by improving Accessibility window discovery (focused/main window fallbacks, AXManualAccessibility retry, non-standard AXWindow subroles, relaxed timeouts, and diagnostic logging), pruning stale closed-window reservations, fixing group expansion after Space switches and menu-bar clicks, and improving multi-monitor display and Space resolution.
 
           **Install** on an Apple Silicon Mac running macOS 13 or later. Open \`${DMG_NAME}\`, drag Trifold into Applications, and follow the onboarding prompt to grant Accessibility access. The app uses an ad-hoc signature and has not been notarized by Apple.
 
