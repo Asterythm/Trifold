@@ -227,6 +227,44 @@ enum RecentLayoutChecks {
             check(frames.enumerated().allSatisfy { $1.width == ($0 == n ? 900 : 510) } &&
                   frames.first?.minX == 0 && frames.last?.maxX == 1920, "900 plus two equal 510-point panes")
         }
+        check(AppActivationHistory.isEligibleWindowRole(role: kAXWindowRole, subrole: kAXStandardWindowSubrole),
+              "standard AXWindow is eligible")
+        check(AppActivationHistory.isEligibleWindowRole(role: nil, subrole: kAXStandardWindowSubrole),
+              "standard subrole alone is eligible")
+        check(AppActivationHistory.isEligibleWindowRole(role: kAXWindowRole, subrole: nil),
+              "AXWindow without subrole is eligible")
+        check(AppActivationHistory.isEligibleWindowRole(role: kAXWindowRole, subrole: ""),
+              "AXWindow with empty subrole is eligible")
+        check(AppActivationHistory.isEligibleWindowRole(role: kAXWindowRole, subrole: kAXUnknownSubrole),
+              "AXWindow with AXUnknown subrole is eligible")
+        for excludedSubrole in [kAXDialogSubrole, kAXSystemDialogSubrole, kAXFloatingWindowSubrole, kAXSystemFloatingWindowSubrole, "AXSheet"] {
+            check(!AppActivationHistory.isEligibleWindowRole(role: kAXWindowRole, subrole: excludedSubrole),
+                  "non-standard window subrole \(excludedSubrole) is excluded")
+        }
+        check(!AppActivationHistory.isEligibleWindowRole(role: kAXApplicationRole, subrole: nil),
+              "non-window AX role is excluded")
+        check(!AppActivationHistory.isEligibleWindowRole(role: nil, subrole: nil),
+              "missing role and subrole is excluded")
+
+        let sharedSpaceRows: [[String: Any]] = [["Display Identifier": "Main", "id": 1]]
+        check(AppActivationHistory.matchingDisplaySpacesRow(in: sharedSpaceRows, displayUUID: "EXT-UUID", isMainDisplay: false)?["id"] as? Int == 1,
+              "single Main display space row applies to secondary display when separate Spaces is off")
+        let separateSpaceRows: [[String: Any]] = [
+            ["Display Identifier": "Main", "id": 1],
+            ["Display Identifier": "ext-uuid", "id": 2]
+        ]
+        check(AppActivationHistory.matchingDisplaySpacesRow(in: separateSpaceRows, displayUUID: "EXT-UUID", isMainDisplay: false)?["id"] as? Int == 2,
+              "separate Spaces matches display UUID case-insensitively")
+        check(AppActivationHistory.matchingDisplaySpacesRow(in: separateSpaceRows, displayUUID: "OTHER-UUID", isMainDisplay: false) == nil,
+              "separate Spaces does not misassign Main row to an unknown secondary display")
+
+        check(WindowManager.joinReservedCandidates(recentRepresentatives: [10, 20], local: [10, 20, 30], reserved: [20, 30]) == [20],
+              "prefer recently visited reserved window when joining an existing group")
+        check(WindowManager.joinReservedCandidates(recentRepresentatives: [10], local: [10, 20, 30], reserved: [20, 30, 99]) == [20, 30],
+              "fall back to local reserved windows when activation history was cleared after Space switch")
+        check(WindowManager.joinReservedCandidates(recentRepresentatives: [10], local: [10], reserved: [99]).isEmpty,
+              "off-desktop reserved windows are never join candidates")
+
         print("\(checked) recency, selection, flexible widths and rollback checks passed.")
     }
 }

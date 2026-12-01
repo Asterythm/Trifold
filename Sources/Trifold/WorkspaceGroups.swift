@@ -77,6 +77,7 @@ final class WorkspaceGroups {
     }
 
     private func pruneEmptyGroups() {
+        for group in groups { group.manager.pruneInvalidWindows() }
         groups.removeAll { $0.manager.groupWindowIDs.isEmpty }
     }
 
