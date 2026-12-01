@@ -201,10 +201,27 @@ final class AppActivationHistory: NSObject {
         .map { unsafeBitCast($0, to: Connection.self) }
     private static let copySpaces = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSCopyManagedDisplaySpaces")
         .map { unsafeBitCast($0, to: CopySpaces.self) }
-    private static let copyWindowSpaces = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSCopySpacesForWindows")
-        .map { unsafeBitCast($0, to: CopyWindowSpaces.self) }
+    private static let copyWindowSpaces = (
+        dlsym(UnsafeMutableRawPointer(bitPattern: -2), "SLSCopySpacesForWindows")
+        ?? dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGSCopySpacesForWindows")
+    ).map { unsafeBitCast($0, to: CopyWindowSpaces.self) }
     private static let getWindowID = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "_AXUIElementGetWindow")
         .map { unsafeBitCast($0, to: GetWindowID.self) }
+
+    static func isEligibleWindowRole(role: String?, subrole: String?) -> Bool {
+        if subrole == kAXStandardWindowSubrole { return true }
+        guard role == kAXWindowRole else { return false }
+        return subrole == nil || subrole == "" || subrole == kAXUnknownSubrole
+    }
+
+    static func matchingDisplaySpacesRow(in rows: [[String: Any]], displayUUID: String,
+                                         isMainDisplay: Bool) -> [String: Any]? {
+        rows.first { row in
+            guard let id = row["Display Identifier"] as? String else { return false }
+            return id.caseInsensitiveCompare(displayUUID) == .orderedSame ||
+                (id == "Main" && (isMainDisplay || rows.count == 1))
+        }
+    }
 
     // WindowServer's desktop queries are read-only. Unknown membership is
     // ineligible, including windows attached to all desktops.
@@ -213,10 +230,7 @@ final class AppActivationHistory: NSObject {
               let identifier = CGDisplayCreateUUIDFromDisplayID(display)?.takeRetainedValue(),
               let rows = copySpaces(connection())?.takeRetainedValue() as? [[String: Any]] else { return nil }
         let uuid = CFUUIDCreateString(nil, identifier) as String
-        let matching = rows.first { row in
-            guard let id = row["Display Identifier"] as? String else { return false }
-            return id.caseInsensitiveCompare(uuid) == .orderedSame || (id == "Main" && display == CGMainDisplayID())
-        }
+        let matching = matchingDisplaySpacesRow(in: rows, displayUUID: uuid, isMainDisplay: display == CGMainDisplayID())
         guard let space = matching?["Current Space"] as? [String: Any],
               let id = (space["ManagedSpaceID"] as? NSNumber)?.uint64Value, id != 0,
               let token = space["uuid"] as? String, !token.isEmpty else { return nil }
@@ -232,17 +246,25 @@ final class AppActivationHistory: NSObject {
     private static func windowContext(_ app: NSRunningApplication) -> ActiveWindowContext? {
         guard AXIsProcessTrusted(), let getWindowID else { return nil }
         let element = AXUIElementCreateApplication(app.processIdentifier)
-        AXUIElementSetMessagingTimeout(element, 0.04)
-        var value: CFTypeRef?
-        guard AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &value) == .success,
-              let value, CFGetTypeID(value) == AXUIElementGetTypeID() else { return nil }
-        let focused = value as! AXUIElement
-        AXUIElementSetMessagingTimeout(focused, 0.04)
+        AXUIElementSetMessagingTimeout(element, 0.15)
+        var focused: AXUIElement?
+        for name in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+            var value: CFTypeRef?
+            if AXUIElementCopyAttributeValue(element, name as CFString, &value) == .success,
+               let value, CFGetTypeID(value) == AXUIElementGetTypeID() {
+                focused = (value as! AXUIElement)
+                break
+            }
+        }
+        guard let focused else { return nil }
+        AXUIElementSetMessagingTimeout(focused, 0.15)
         var id = CGWindowID(0)
+        var role: CFTypeRef?
         var subrole: CFTypeRef?
+        _ = AXUIElementCopyAttributeValue(focused, kAXRoleAttribute as CFString, &role)
+        _ = AXUIElementCopyAttributeValue(focused, kAXSubroleAttribute as CFString, &subrole)
         guard getWindowID(focused, &id) == .success,
-              AXUIElementCopyAttributeValue(focused, kAXSubroleAttribute as CFString, &subrole) == .success,
-              subrole as? String == kAXStandardWindowSubrole,
+              isEligibleWindowRole(role: role as? String, subrole: subrole as? String),
               let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, id) as? [[String: Any]],
               let row = rows.first(where: { $0[kCGWindowNumber as String] as? CGWindowID == id }),
               row[kCGWindowIsOnscreen as String] as? Bool == true,

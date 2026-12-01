@@ -51,7 +51,7 @@ final class WindowManager {
 
     init(activationHistory: AppActivationHistory = AppActivationHistory()) {
         self.activationHistory = activationHistory
-        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.25)
+        AXUIElementSetMessagingTimeout(AXUIElementCreateSystemWide(), 0.75)
         screenObserver = NotificationCenter.default.addObserver(
             forName: NSApplication.didChangeScreenParametersNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -107,6 +107,12 @@ final class WindowManager {
                   seen.insert(id).inserted else { return nil }
             return id
         }
+    }
+
+    static func joinReservedCandidates(recentRepresentatives: [CGWindowID], local: Set<CGWindowID>,
+                                       reserved: Set<CGWindowID>) -> Set<CGWindowID> {
+        let recentReserved = Set(recentRepresentatives).intersection(reserved).intersection(local)
+        return recentReserved.isEmpty ? local.intersection(reserved) : recentReserved
     }
 
     private func representativeWindow(of app: NSRunningApplication) -> CGWindowID? {
@@ -215,10 +221,12 @@ final class WindowManager {
         if releaseDisconnectedDisplay() { return L10n.t("Previous display disconnected; ended layout", zh: "原显示器已断开，已结束上次并排") }
         if originalDisplay != nil, !originalSpaceIsCurrent() { return L10n.t("Return to the original desktop to modify this group", zh: "请返回原桌面操作此分组") }
         if !originals.isEmpty {
-            guard let display = originalDisplay, activationHistory.focusedDisplayID == display.id else {
+            let focusedOriginal = frontIsOriginal()
+            guard let display = originalDisplay,
+                  activationHistory.focusedDisplayID == display.id || focusedOriginal else {
                 return L10n.t("Restore windows on their original display", zh: "请在原显示器上还原窗口")
             }
-            guard frontIsOriginal() else { return L10n.t("Focus a grouped window first to restore", zh: "请先聚焦要还原的分组窗口") }
+            guard focusedOriginal else { return L10n.t("Focus a grouped window first to restore", zh: "请先聚焦要还原的分组窗口") }
             return undo()
         }
         guard Self.getWindowID != nil else { return L10n.t("Unable to identify desktop windows on this system", zh: "此系统无法识别桌面窗口") }
@@ -227,13 +235,18 @@ final class WindowManager {
         let targetDisplay: Display? = {
             if let focused = activationHistory.focusedDisplayID,
                let match = displays.first(where: { $0.id == focused }) { return match }
-            if let recent = activationHistory.recentDisplayID,
-               let match = displays.first(where: { $0.id == recent }) { return match }
+            if let front = NSWorkspace.shared.frontmostApplication,
+               front.activationPolicy == .regular,
+               let origin = Self.taskOrigin(for: front),
+               let id = (origin.screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value,
+               let match = displays.first(where: { $0.id == id }) { return match }
             if let primaryTop = NSScreen.screens.first?.frame.maxY {
                 let mouse = NSEvent.mouseLocation
                 let quartzPoint = CGPoint(x: mouse.x, y: primaryTop - mouse.y)
                 if let match = displays.first(where: { $0.frame.contains(quartzPoint) }) { return match }
             }
+            if let recent = activationHistory.recentDisplayID,
+               let match = displays.first(where: { $0.id == recent }) { return match }
             return displays.first(where: { $0.id == CGMainDisplayID() }) ?? displays.first
         }()
         guard let display = targetDisplay else {
@@ -300,8 +313,15 @@ final class WindowManager {
             }
         }
         if selected.count < 2 {
-            let recentReserved = Set(representatives.values).intersection(reserved).intersection(local.map(\.id))
-            return joinPair?(source.id, recentReserved) ?? L10n.t("Need at least 2 eligible windows on this desktop", zh: "当前桌面至少需要两个可加入的新窗口")
+            let joinCandidates = Self.joinReservedCandidates(
+                recentRepresentatives: Array(representatives.values),
+                local: Set(local.map(\.id)),
+                reserved: reserved
+            )
+            if let joined = joinPair?(source.id, joinCandidates) { return joined }
+            os_log("Insufficient eligible windows on display %{public}u space %{public}llu: local=%{public}d unreserved=%{public}d reserved=%{public}d",
+                   log: log, type: .default, display.id, space, Int32(local.count), Int32(unreserved.count), Int32(reserved.count))
+            return L10n.t("Need at least 2 eligible windows on this desktop", zh: "当前桌面至少需要两个可加入的新窗口")
         }
         guard AppActivationHistory.activeSpace(on: display.id)?.id == space,
               (!usedFocusedSource || actuallyFocused(source)) else {
@@ -356,18 +376,19 @@ final class WindowManager {
         }
     }
 
-    /// Expand an existing pair only when the focused outsider would otherwise
-    /// have no available partner. Keep the pair's original undo geometry.
+    /// Expand an existing 1- or 2-window group when an unreserved window on the
+    /// same desktop would otherwise have no available partner. Keep the group's
+    /// original undo geometry.
     func addThirdWindow(_ id: CGWindowID) -> String? {
-        guard !changing, isArranged, ring.count == 2, originals.count == 2, originalSpaceIsCurrent(),
-              let display = originalDisplay, let focus = Self.keyboardFocus(), focus.id == id else { return nil }
+        guard !changing, isArranged, (1...2).contains(ring.count), originals.count == ring.count,
+              originalSpaceIsCurrent(), let display = originalDisplay else { return nil }
         let visible = visibleWindows()
         let byID = Dictionary(uniqueKeysWithValues: visible.map { ($0.id, $0) })
-        let pair = ring.compactMap { byID[$0.id] }
-        guard pair.count == 2, let newcomer = byID[id], newcomer.app.processIdentifier == focus.pid,
-              !ring.contains(where: { $0.app.processIdentifier == focus.pid }) else { return nil }
-        let candidates = pair + [newcomer]
-        guard candidates.allSatisfy(canWrite), actuallyFocused(newcomer) else { return nil }
+        let existing = ring.compactMap { byID[$0.id] }
+        guard existing.count == ring.count, let newcomer = byID[id],
+              !ring.contains(where: { $0.id == id }) else { return nil }
+        let candidates = existing + [newcomer]
+        guard candidates.allSatisfy(canWrite) else { return nil }
         changing = true
         defer { changing = false }
         let previous = originals
@@ -382,7 +403,9 @@ final class WindowManager {
         }
         if restoreOriginals(raise: false) {
             originals = previous
-            return L10n.t("Could not fit 3 windows; kept the 2-column layout", zh: "三个窗口未能完成排列，已恢复原来的两栏")
+            return ring.count == 2
+                ? L10n.t("Could not fit 3 windows; kept the 2-column layout", zh: "三个窗口未能完成排列，已恢复原来的两栏")
+                : L10n.t("These windows cannot fit on the current screen", zh: "当前屏幕放不下这些窗口")
         }
         originals = combined
         ring.removeAll()
@@ -705,12 +728,24 @@ final class WindowManager {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.2, execute: check)
     }
 
-    private func removeClosed(where matches: (Window) -> Bool) {
+    func pruneInvalidWindows() {
+        guard !changing, (!originals.isEmpty || !ring.isEmpty) else { return }
+        if releaseDisconnectedDisplay() { return }
+        let onOriginalSpace = originalSpaceIsCurrent()
+        removeClosed(notify: false) { window in
+            if window.app.isTerminated { return true }
+            guard onOriginalSpace else { return false }
+            var role: CFTypeRef?
+            return AXUIElementCopyAttributeValue(window.element, kAXRoleAttribute as CFString, &role) == .invalidUIElement
+        }
+    }
+
+    private func removeClosed(notify: Bool = true, where matches: (Window) -> Bool) {
         guard originals.contains(where: matches) || ring.contains(where: matches) else { return }
         originals.removeAll(where: matches)
         ring.removeAll(where: matches)
         if originals.isEmpty && ring.isEmpty { forget() }
-        onSpaceExit?()
+        if notify { onSpaceExit?() }
     }
 
     private func stopObservingFocus() {
@@ -1121,31 +1156,66 @@ final class WindowManager {
         return includingOtherLayers ? rows : rows.filter { $0[kCGWindowLayer as String] as? Int == 0 }
     }
 
+    private func windowElements(for pid: pid_t, hasSubstantialWindow: Bool) -> [AXUIElement] {
+        let appElement = AXUIElementCreateApplication(pid)
+        func collect() -> [AXUIElement] {
+            var elements = (attribute(appElement, kAXWindowsAttribute) as? [AXUIElement]) ?? []
+            for name in [kAXFocusedWindowAttribute, kAXMainWindowAttribute] {
+                if let value = attribute(appElement, name), CFGetTypeID(value) == AXUIElementGetTypeID() {
+                    elements.append(value as! AXUIElement)
+                }
+            }
+            return elements
+        }
+        var elements = collect()
+        if elements.isEmpty && hasSubstantialWindow {
+            // Some Electron/Chromium apps do not expose AX windows until
+            // AXManualAccessibility is requested.
+            if AXUIElementSetAttributeValue(appElement, "AXManualAccessibility" as CFString, kCFBooleanTrue) == .success {
+                elements = collect()
+            }
+        }
+        return elements
+    }
+
     private func visibleWindows() -> [Window] {
         guard let getWindowID = Self.getWindowID else { return [] }
         var pids = Set<pid_t>()
+        var substantialPIDs = Set<pid_t>()
         var order: [CGWindowID: Int] = [:]
         for (index, row) in windowRows().enumerated() {
             guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
                   let number = row[kCGWindowNumber as String] as? CGWindowID else { continue }
             pids.insert(pid)
             order[number] = index
+            if (row[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0,
+               let frame = bounds(of: row), frame.width >= 100, frame.height >= 100 {
+                substantialPIDs.insert(pid)
+            }
         }
         var result: [Window] = []
         var seen = Set<CGWindowID>()
         for pid in pids {
             guard let app = NSRunningApplication(processIdentifier: pid),
-                  app.activationPolicy == .regular, !app.isHidden,
-                  let elements = attribute(AXUIElementCreateApplication(pid), kAXWindowsAttribute) as? [AXUIElement]
+                  app.activationPolicy == .regular, !app.isHidden
             else { continue }
+            let elements = windowElements(for: pid, hasSubstantialWindow: substantialPIDs.contains(pid))
+            if elements.isEmpty && substantialPIDs.contains(pid) {
+                os_log("Skipping %{public}@ (pid %{public}d): no AX windows exposed",
+                       log: log, type: .default, app.localizedName ?? "unknown", pid)
+                continue
+            }
             for element in elements {
                 var id: CGWindowID = 0
-                guard getWindowID(element, &id) == .success, order[id] != nil, !seen.contains(id),
-                      attribute(element, kAXSubroleAttribute) as? String == kAXStandardWindowSubrole,
+                guard getWindowID(element, &id) == .success, order[id] != nil, !seen.contains(id) else { continue }
+                let role = attribute(element, kAXRoleAttribute) as? String
+                let subrole = attribute(element, kAXSubroleAttribute) as? String
+                guard AppActivationHistory.isEligibleWindowRole(role: role, subrole: subrole),
                       attribute(element, kAXMinimizedAttribute) as? Bool != true,
                       attribute(element, "AXFullScreen") as? Bool != true,
                       isSettable(element, kAXSizeAttribute), isSettable(element, kAXPositionAttribute),
                       let frame = readFrame(element) else { continue }
+                if subrole != kAXStandardWindowSubrole, frame.width < 100 || frame.height < 100 { continue }
                 seen.insert(id)
                 result.append(Window(id: id, element: element, frame: frame, app: app))
             }
@@ -1165,16 +1235,22 @@ final class WindowManager {
     }
 
     private func readFrame(_ element: AXUIElement) -> CGRect? {
-        var values: CFArray?
-        let names = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
-        guard AXUIElementCopyMultipleAttributeValues(element, names, [], &values) == .success,
-              let list = values as? [AnyObject], list.count == 2,
-              CFGetTypeID(list[0]) == AXValueGetTypeID(), CFGetTypeID(list[1]) == AXValueGetTypeID()
-        else { return nil }
         var point = CGPoint.zero
         var size = CGSize.zero
-        guard AXValueGetValue(list[0] as! AXValue, .cgPoint, &point),
-              AXValueGetValue(list[1] as! AXValue, .cgSize, &size),
+        var values: CFArray?
+        let names = [kAXPositionAttribute, kAXSizeAttribute] as CFArray
+        if AXUIElementCopyMultipleAttributeValues(element, names, [], &values) == .success,
+           let list = values as? [AnyObject], list.count == 2,
+           CFGetTypeID(list[0]) == AXValueGetTypeID(), CFGetTypeID(list[1]) == AXValueGetTypeID(),
+           AXValueGetValue(list[0] as! AXValue, .cgPoint, &point),
+           AXValueGetValue(list[1] as! AXValue, .cgSize, &size),
+           size.width > 0, size.height > 0 {
+            return CGRect(origin: point, size: size)
+        }
+        guard let posValue = attribute(element, kAXPositionAttribute), CFGetTypeID(posValue) == AXValueGetTypeID(),
+              let sizeValue = attribute(element, kAXSizeAttribute), CFGetTypeID(sizeValue) == AXValueGetTypeID(),
+              AXValueGetValue(posValue as! AXValue, .cgPoint, &point),
+              AXValueGetValue(sizeValue as! AXValue, .cgSize, &size),
               size.width > 0, size.height > 0 else { return nil }
         return CGRect(origin: point, size: size)
     }
