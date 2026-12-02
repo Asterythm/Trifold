@@ -265,6 +265,35 @@ enum RecentLayoutChecks {
         check(WindowManager.joinReservedCandidates(recentRepresentatives: [10], local: [10], reserved: [99]).isEmpty,
               "off-desktop reserved windows are never join candidates")
 
+        check(WindowManager.isOnStageFrame(
+            windowServerBounds: CGRect(x: 458, y: 38, width: 1054, height: 944),
+            accessibilityFrame: CGRect(x: 458, y: 38, width: 1054, height: 944)
+        ), "matching WindowServer and AX frames identify an on-stage window")
+        check(WindowManager.isOnStageFrame(
+            windowServerBounds: CGRect(x: 0, y: 38, width: 756, height: 944),
+            accessibilityFrame: CGRect(x: 2, y: 39, width: 754, height: 942)
+        ), "minor border or rounding deltas still count as on-stage")
+        check(WindowManager.isOnStageFrame(
+            windowServerBounds: CGRect(x: 1200, y: 100, width: 900, height: 700),
+            accessibilityFrame: CGRect(x: 1200, y: 100, width: 900, height: 700)
+        ), "partially off-screen on-stage window still matches its AX frame")
+        check(!WindowManager.isOnStageFrame(
+            windowServerBounds: CGRect(x: -305, y: 433, width: 33, height: 62),
+            accessibilityFrame: CGRect(x: 200, y: 100, width: 1200, height: 800)
+        ), "auto-hidden Stage Manager strip thumbnail is excluded")
+        check(!WindowManager.isOnStageFrame(
+            windowServerBounds: CGRect(x: 12, y: 200, width: 140, height: 95),
+            accessibilityFrame: CGRect(x: 200, y: 100, width: 1200, height: 800)
+        ), "visible Stage Manager side-strip thumbnail is excluded")
+        check(!WindowManager.isOnStageFrame(
+            windowServerBounds: CGRect(x: 16, y: 180, width: 50, height: 40),
+            accessibilityFrame: CGRect(x: 16, y: 180, width: 160, height: 120)
+        ), "small window shrunk into a Stage Manager thumbnail is excluded")
+        check(!WindowManager.isOnStageFrame(
+            windowServerBounds: .zero,
+            accessibilityFrame: CGRect(x: 100, y: 100, width: 800, height: 600)
+        ), "empty WindowServer bounds are excluded")
+
         print("\(checked) recency, selection, flexible widths and rollback checks passed.")
     }
 }

@@ -8,6 +8,7 @@ final class WindowManager {
         let id: CGWindowID
         let element: AXUIElement
         let frame: CGRect
+        let serverBounds: CGRect
         let app: NSRunningApplication
 
         var name: String { app.localizedName ?? L10n.t("Window", zh: "窗口") }
@@ -333,17 +334,23 @@ final class WindowManager {
         let minima = selected.map { minimumSize(of: $0) ?? .zero }
         var widths = minima.map(\.width)
         var indices = Array(selected.indices)
+        var exceededScreen = false
         let result = Self.arrangeRecent(count: selected.count, canFit: { count in
             if count == 2 && selected.count == 3 {
                 // Keep the invoking window. Try the most recent partner that fits.
                 guard let partner = [1, 2].first(where: {
                     minima[$0].height <= display.usable.height + 1 &&
                     Self.pairTargets(in: display.usable, minimumWidths: [widths[0], widths[$0]]) != nil
-                }) else { return false }
+                }) else {
+                    exceededScreen = true
+                    return false
+                }
                 indices = [0, partner]
             }
-            return indices.allSatisfy { minima[$0].height <= display.usable.height + 1 } &&
+            let fits = indices.allSatisfy { minima[$0].height <= display.usable.height + 1 } &&
                 Self.columnTargets(in: display.usable, minimumWidths: indices.map { widths[$0] }) != nil
+            if !fits { exceededScreen = true }
+            return fits
         }, apply: { _ in
             let candidates = indices.map { selected[$0] }
             let ids = Set(candidates.map(\.id))
@@ -351,6 +358,10 @@ final class WindowManager {
             var measured = indices.map { widths[$0] }
             let complete = self.fit(candidates, on: display, minimumWidths: &measured)
             for (i, width) in zip(indices, measured) { widths[i] = width }
+            if !complete {
+                exceededScreen = indices.contains(where: { minima[$0].height > display.usable.height + 1 }) ||
+                    indices.map({ max(1, ceil(widths[$0])) }).reduce(0, +) > display.usable.width
+            }
             return complete
         }, restore: {
             guard self.restoreOriginals(raise: false) else { return false }
@@ -371,8 +382,14 @@ final class WindowManager {
             if !originalSpaceIsCurrent() { return L10n.t("Desktop changed; return to original desktop to restore", zh: "桌面已切换，请回原桌面还原窗口") }
             return L10n.t("Some windows pending restore; return to original desktop and retry", zh: "部分窗口待还原，请回到原桌面后再按快捷键")
         case .unavailable:
+            let names = selected.map(\.name).joined(separator: ", ")
+            os_log("Unavailable (exceededScreen=%{public}d) on %{public}@ for %{public}@ widths=%{public}@",
+                   log: log, type: .default, Int32(exceededScreen ? 1 : 0),
+                   NSStringFromRect(display.usable), names, widths.map { String(Int($0.rounded())) }.joined(separator: ","))
             forget()
-            return L10n.t("These windows cannot fit on the current screen", zh: "当前屏幕放不下这些窗口")
+            return exceededScreen
+                ? L10n.t("These windows cannot fit on the current screen", zh: "当前屏幕放不下这些窗口")
+                : L10n.t("Could not arrange these windows; one window did not accept the layout", zh: "未能完成窗口排列，有窗口未接受目标位置或尺寸")
         }
     }
 
@@ -403,9 +420,13 @@ final class WindowManager {
         }
         if restoreOriginals(raise: false) {
             originals = previous
-            return ring.count == 2
-                ? L10n.t("Could not fit 3 windows; kept the 2-column layout", zh: "三个窗口未能完成排列，已恢复原来的两栏")
-                : L10n.t("These windows cannot fit on the current screen", zh: "当前屏幕放不下这些窗口")
+            if ring.count == 2 {
+                return L10n.t("Could not fit 3 windows; kept the 2-column layout", zh: "三个窗口未能完成排列，已恢复原来的两栏")
+            }
+            let exceeded = widths.map { max(1, ceil($0)) }.reduce(0, +) > display.usable.width
+            return exceeded
+                ? L10n.t("These windows cannot fit on the current screen", zh: "当前屏幕放不下这些窗口")
+                : L10n.t("Could not arrange these windows; one window did not accept the layout", zh: "未能完成窗口排列，有窗口未接受目标位置或尺寸")
         }
         originals = combined
         ring.removeAll()
@@ -474,7 +495,25 @@ final class WindowManager {
     }
 
     private func owner(of window: Window, among displays: [Display]) -> Display? {
-        Self.displayIndex(for: window.frame, in: displays.map(\.frame)).map { displays[$0] }
+        Self.displayIndex(for: window.serverBounds, in: displays.map(\.frame)).map { displays[$0] }
+    }
+
+    /// Under Stage Manager, windows parked in other stages' side-strip thumbnails
+    /// still report their full unscaled AX frame while WindowServer renders them
+    /// shrunk or off-screen in `kCGWindowBounds`. Require the live WindowServer
+    /// bounds to match the AX frame so off-stage thumbnails are never treated as
+    /// active desktop windows.
+    static func isOnStageFrame(windowServerBounds: CGRect, accessibilityFrame: CGRect) -> Bool {
+        guard !windowServerBounds.isEmpty, !accessibilityFrame.isEmpty,
+              windowServerBounds.origin.x.isFinite, windowServerBounds.origin.y.isFinite,
+              windowServerBounds.width.isFinite, windowServerBounds.height.isFinite,
+              accessibilityFrame.origin.x.isFinite, accessibilityFrame.origin.y.isFinite,
+              accessibilityFrame.width.isFinite, accessibilityFrame.height.isFinite else { return false }
+        let tolerance: CGFloat = min(24, max(4, min(accessibilityFrame.width, accessibilityFrame.height) * 0.2))
+        return abs(windowServerBounds.minX - accessibilityFrame.minX) <= tolerance &&
+            abs(windowServerBounds.minY - accessibilityFrame.minY) <= tolerance &&
+            abs(windowServerBounds.width - accessibilityFrame.width) <= tolerance &&
+            abs(windowServerBounds.height - accessibilityFrame.height) <= tolerance
     }
 
     static func inWorkspace(onScreen: Bool, windowDisplay: CGDirectDisplayID?, targetDisplay: CGDirectDisplayID,
@@ -533,25 +572,30 @@ final class WindowManager {
 
     private func fit(_ windows: [Window], on display: Display, minimumWidths: inout [CGFloat]) -> Bool {
         var attempted = Set<CGWindowID>()
-        var expected = windows.map(\.frame)
         let complete = Self.fitColumns(in: display.usable, minimumWidths: &minimumWidths) { i, target in
             let window = windows[i]
-            guard canWrite(window), let monitor = currentDisplays().first(where: { $0.id == display.id }),
-                  nearlyEqual(monitor.usable, display.usable),
-                  let frame = readFrame(window.element), nearlyEqual(frame, expected[i]) else { return nil }
-            if nearlyEqual(frame, target) {
-                expected[i] = frame
-                return frame
+            guard canWrite(window) else {
+                os_log("Fit aborted: %{public}@ (id %{public}u) is no longer writable on display %{public}u",
+                       log: log, type: .default, window.name, window.id, display.id)
+                return nil
             }
+            guard let monitor = currentDisplays().first(where: { $0.id == display.id }),
+                  nearlyEqual(monitor.usable, display.usable) else {
+                os_log("Fit aborted: display %{public}u usable bounds changed", log: log, type: .default, display.id)
+                return nil
+            }
+            guard let frame = readFrame(window.element) else {
+                os_log("Fit aborted: could not read AX frame for %{public}@", log: log, type: .default, window.name)
+                return nil
+            }
+            if nearlyEqual(frame, target) { return frame }
             attempted.insert(window.id)
             let placed = place(window, at: target, within: display.usable)
             os_log("%{public}@ target %{public}@ actual %{public}@", log: log, type: .default,
                    window.name, NSStringFromRect(target), placed.frame.map(NSStringFromRect) ?? "unavailable")
             // Some apps reject the requested size but still move and return
             // their usable frame. Verify that frame against the final targets.
-            guard let actual = placed.frame else { return nil }
-            expected[i] = actual
-            return actual
+            return placed.frame
         }
         // Unattempted windows never enter rollback or the two-pane undo record.
         if !complete { originals.removeAll { !attempted.contains($0.id) } }
@@ -1183,13 +1227,16 @@ final class WindowManager {
         var pids = Set<pid_t>()
         var substantialPIDs = Set<pid_t>()
         var order: [CGWindowID: Int] = [:]
+        var serverBounds: [CGWindowID: CGRect] = [:]
         for (index, row) in windowRows().enumerated() {
             guard let pid = row[kCGWindowOwnerPID as String] as? pid_t, pid != getpid(),
-                  let number = row[kCGWindowNumber as String] as? CGWindowID else { continue }
+                  let number = row[kCGWindowNumber as String] as? CGWindowID,
+                  (row[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0,
+                  let rowBounds = bounds(of: row), !rowBounds.isEmpty else { continue }
             pids.insert(pid)
             order[number] = index
-            if (row[kCGWindowAlpha as String] as? CGFloat ?? 1) > 0,
-               let frame = bounds(of: row), frame.width >= 100, frame.height >= 100 {
+            serverBounds[number] = rowBounds
+            if rowBounds.width >= 100, rowBounds.height >= 100 {
                 substantialPIDs.insert(pid)
             }
         }
@@ -1207,7 +1254,8 @@ final class WindowManager {
             }
             for element in elements {
                 var id: CGWindowID = 0
-                guard getWindowID(element, &id) == .success, order[id] != nil, !seen.contains(id) else { continue }
+                guard getWindowID(element, &id) == .success, order[id] != nil,
+                      let cgBounds = serverBounds[id], !seen.contains(id) else { continue }
                 let role = attribute(element, kAXRoleAttribute) as? String
                 let subrole = attribute(element, kAXSubroleAttribute) as? String
                 guard AppActivationHistory.isEligibleWindowRole(role: role, subrole: subrole),
@@ -1216,8 +1264,14 @@ final class WindowManager {
                       isSettable(element, kAXSizeAttribute), isSettable(element, kAXPositionAttribute),
                       let frame = readFrame(element) else { continue }
                 if subrole != kAXStandardWindowSubrole, frame.width < 100 || frame.height < 100 { continue }
+                guard Self.isOnStageFrame(windowServerBounds: cgBounds, accessibilityFrame: frame) else {
+                    os_log("Skipping off-stage %{public}@ (id %{public}u): server %{public}@ ax %{public}@",
+                           log: log, type: .default, app.localizedName ?? "unknown", id,
+                           NSStringFromRect(cgBounds), NSStringFromRect(frame))
+                    continue
+                }
                 seen.insert(id)
-                result.append(Window(id: id, element: element, frame: frame, app: app))
+                result.append(Window(id: id, element: element, frame: frame, serverBounds: cgBounds, app: app))
             }
         }
         return result.sorted { order[$0.id]! < order[$1.id]! }
@@ -1329,7 +1383,7 @@ final class WindowManager {
         let first = resize()
         let anchor = position(for: readFrame(window.element)?.size ?? size)
         var moved = move(to: anchor)
-        let resized = resize()
+        var resized = resize()
         var result = settled(window.element, expecting: target, immediateWhenMatched: immediateWhenMatched)
         if let actual = result {
             let desired = position(for: actual.size)
@@ -1337,6 +1391,21 @@ final class WindowManager {
                 moved = move(to: desired)
                 result = settled(window.element, expecting: CGRect(origin: desired, size: actual.size),
                                  immediateWhenMatched: immediateWhenMatched)
+            }
+        }
+        if let actual = result,
+           actual.width < size.width - 1 || actual.height < size.height - 1 {
+            // An async move away from the right/bottom screen edge can unlock
+            // room that macOS clamped during the initial resize.
+            resized = resize()
+            result = settled(window.element, expecting: target, immediateWhenMatched: immediateWhenMatched)
+            if let afterResize = result {
+                let desired = position(for: afterResize.size)
+                if abs(afterResize.minX - desired.x) >= 2 || abs(afterResize.minY - desired.y) >= 2 {
+                    moved = move(to: desired)
+                    result = settled(window.element, expecting: CGRect(origin: desired, size: afterResize.size),
+                                     immediateWhenMatched: immediateWhenMatched)
+                }
             }
         }
         if first != .success || moved != .success || resized != .success {
