@@ -39,7 +39,7 @@ jobs:
           SHA256: ${{ steps.package.outputs.sha256 }}
         run: |
           cat <<EOF > release-notes.md
-          Group two or three macOS windows on the current display and Space. This release fixes false "Need at least 2 eligible windows on this desktop" errors by improving Accessibility window discovery (focused/main window fallbacks, AXManualAccessibility retry, non-standard AXWindow subroles, relaxed timeouts, and diagnostic logging), pruning stale closed-window reservations, fixing group expansion after Space switches and menu-bar clicks, and improving multi-monitor display and Space resolution.
+          Group two or three macOS windows on the current display and Space. This release fixes false "These windows cannot fit on the current screen" errors under Stage Manager by excluding off-stage side-strip thumbnails during window discovery, aligns display ownership with live WindowServer bounds, hardens layout fitting and async Electron resizes against Stage Manager nudges and screen-edge clamping, and adds clearer failure messages and diagnostic logging.
 
           **Install** on an Apple Silicon Mac running macOS 13 or later. Open \`${DMG_NAME}\`, drag Trifold into Applications, and follow the onboarding prompt to grant Accessibility access. The app uses an ad-hoc signature and has not been notarized by Apple.
 
